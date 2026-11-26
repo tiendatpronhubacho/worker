@@ -933,7 +933,44 @@ async function downloadPatch(req, env) {
 
 // ---------- Admin: patch manager ----------
 
+
+async function adminGetOfficialIPA(env) {
+  const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 20").all();
+  return json({ officialIPA: results.find(x => Number(x.active) === 1) || null, history: results });
+}
+
+async function adminUploadOfficialIPA(req, env) {
+  const url = new URL(req.url);
+  const fileName = (url.searchParams.get("filename") || "official.ipa").trim().slice(0, 180);
+  if (!/\.ipa$/i.test(fileName)) return json({ error: "file_must_be_ipa" }, 400);
+  const declared = Number(req.headers.get("content-length") || 0);
+  if (declared && declared > MAX_OFFICIAL_IPA_BYTES) return json({ error: "file_too_large_95mb", limit: MAX_OFFICIAL_IPA_BYTES }, 413);
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (!bytes.byteLength) return json({ error: "empty_file" }, 400);
+  if (bytes.byteLength > MAX_OFFICIAL_IPA_BYTES) return json({ error: "file_too_large_95mb", limit: MAX_OFFICIAL_IPA_BYTES }, 413);
+  let info;
+  try { info = await extractIPAInfoPlist(bytes); }
+  catch (e) {
+    console.error("official-ipa-parse-failed", String(e?.message || e));
+    return json({ error: "ipa_parse_failed", detail: String(e?.message || e) }, 422);
+  }
+  const digest = await sha256(info.bytes);
+  const id = uuid();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE official_ipa_builds SET active=0 WHERE active=1"),
+    env.DB.prepare("INSERT INTO official_ipa_builds(id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at) VALUES(?,?,?,?,?,?,1,?)")
+      .bind(id, fileName, info.path, digest, info.bytes.byteLength, bytes.byteLength, now())
+  ]);
+  return json({ ok: true, id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength });
+}
+
+async function adminDisableOfficialIPA(env) {
+  await env.DB.prepare("UPDATE official_ipa_builds SET active=0 WHERE active=1").run();
+  return json({ ok: true, active: false });
+}
+
 async function adminListPatches(env) {
+
   const { results } = await env.DB.prepare(
     "SELECT * FROM patches ORDER BY created_at DESC LIMIT 200"
   ).all();
@@ -1248,7 +1285,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .actions button{font-size:13px;padding:8px 10px}
 #created{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8fafc;border-radius:10px;padding:10px}
 .hidden{display:none!important}
-.tab-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}
+.tab-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:14px 0}
 .tab-btn{margin:0;padding:13px 10px;background:#fff;color:#334155;border:1px solid #dce3ed;font-weight:750;box-shadow:0 2px 8px #17203308}
 .tab-btn.active{background:#172033;color:#fff;border-color:#172033}
 .tab-panel{display:none}
@@ -1274,6 +1311,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <button class="tab-btn active" id="tabBtn-system" onclick="showTab('system')">⚙️ Hệ thống</button>
   <button class="tab-btn" id="tabBtn-keys" onclick="showTab('keys')">🔑 License Key</button>
   <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')">📦 Upload Patch</button>
+  <button class="tab-btn" id="tabBtn-ipa" onclick="showTab('ipa')">🛡️ IPA chính thức</button>
 </nav>
 
 <div id="tab-system" class="tab-panel active">
@@ -1364,6 +1402,22 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <h3>Danh sách Patch</h3>
   <div id="patchList" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
+
+</div>
+
+<div id="tab-ipa" class="tab-panel">
+<section>
+  <div class="row spread"><h2>IPA chính thức</h2>
+    <button class="secondary" onclick="loadOfficialIPA()">Làm mới</button></div>
+  <p class="small">Chỉ IPA có SHA-256 Info.plist trùng với bản được duyệt mới kích hoạt License, xác minh và tải / áp dụng Patch được. Upload IPA mới sẽ thay thế bản đang duyệt.</p>
+  <div class="row">
+    <input id="officialIPAFile" type="file" accept=".ipa,application/octet-stream">
+    <button onclick="uploadOfficialIPA()">Duyệt IPA này</button>
+    <button class="danger" onclick="disableOfficialIPA()">Tắt whitelist</button>
+  </div>
+  <div id="officialIPAStatus" class="small"></div>
+  <div id="officialIPAList" class="muted">Đăng nhập để tải dữ liệu.</div>
+</section>
 </div>
 </main>
 
@@ -1374,7 +1428,7 @@ let searchTimer=null;
 document.getElementById('token').value=token;
 
 function showTab(name){
-  const allowed=['system','keys','patch'];
+  const allowed=['system','keys','patch','ipa'];
   if(!allowed.includes(name))name='system';
   for(const tab of allowed){
     document.getElementById('tab-'+tab).classList.toggle('active',tab===name);
@@ -1422,6 +1476,7 @@ async function login(){
     await loadAll();
     await loadServerState();
     await loadPatches();
+    await loadOfficialIPA();
   }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
 }
 function logout(){
@@ -1631,7 +1686,44 @@ async function loadPatches(){
     }
   }catch(e){document.getElementById('patchList').textContent='Lỗi: '+e.message;}
 }
+
+async function loadOfficialIPA(){
+  try{
+    const j=await api('/admin/api/official-ipa');
+    const el=document.getElementById('officialIPAList');el.replaceChildren();
+    const p=j.officialIPA;
+    if(!p){el.textContent='Chưa có IPA chính thức được duyệt.';return;}
+    const div=document.createElement('div');div.className='item';
+    div.innerHTML='<div class="item-title">'+esc(p.file_name)+' <span class="pill active">ĐANG ĐƯỢC DUYỆT</span></div>'+
+      '<p class="small">Info.plist: '+esc(p.info_plist_path)+'</p>'+
+      '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+
+      '<p class="small">IPA: '+esc(bytes(p.ipa_size))+' · Info.plist: '+esc(bytes(p.info_plist_size))+' · '+esc(date(p.created_at))+'</p>';
+    el.append(div);
+  }catch(e){document.getElementById('officialIPAList').textContent='Lỗi: '+e.message;}
+}
+async function uploadOfficialIPA(){
+  const f=document.getElementById('officialIPAFile').files[0];
+  const status=document.getElementById('officialIPAStatus');
+  if(!f){alert('Chọn file IPA chính thức.');return;}
+  if(!/\.ipa$/i.test(f.name)){alert('File phải có đuôi .ipa.');return;}
+  if(f.size>95*1024*1024){alert('IPA vượt giới hạn 95 MB của Workers.');return;}
+  if(!confirm('Duyệt IPA này làm bản chính thức? IPA đang được duyệt sẽ bị thay thế.'))return;
+  status.textContent='Đang đọc IPA và kiểm tra Info.plist...';
+  try{
+    const q=new URLSearchParams({filename:f.name});
+    const j=await api('/admin/api/official-ipa/upload?'+q.toString(),'POST',undefined,await f.arrayBuffer());
+    status.textContent='Đã duyệt IPA. SHA-256 Info.plist: '+j.infoPlistSHA256;
+    await loadOfficialIPA();
+  }catch(e){status.textContent='Lỗi duyệt IPA: '+e.message;}
+}
+async function disableOfficialIPA(){
+  if(!confirm('Tắt whitelist IPA? Mọi phiên bản app sẽ bị từ chối xác thực và tải Patch.'))return;
+  try{await api('/admin/api/official-ipa/disable','POST',{});await loadOfficialIPA();document.getElementById('officialIPAStatus').textContent='Đã tắt whitelist IPA.';}
+  catch(e){alert(e.message);}
+}
+
 async function uploadPatch(){
+
   const f=document.getElementById('pFile').files[0];
   const name=document.getElementById('pName').value.trim();
   const version=document.getElementById('pVersion').value.trim();
@@ -1750,6 +1842,10 @@ async function handle(req, env) {
     if (path === "/admin/api/licenses" && method === "GET") return adminGetLicenses(req, env);
     if (path === "/admin/api/licenses" && method === "POST") return adminCreateLicense(req, env);
     if (path === "/admin/api/licenses/reencrypt" && method === "POST") return adminReencryptAll(env);
+
+    if (path === "/admin/api/official-ipa" && method === "GET") return adminGetOfficialIPA(env);
+    if (path === "/admin/api/official-ipa/upload" && method === "POST") return adminUploadOfficialIPA(req, env);
+    if (path === "/admin/api/official-ipa/disable" && method === "POST") return adminDisableOfficialIPA(env);
 
     if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
     if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
