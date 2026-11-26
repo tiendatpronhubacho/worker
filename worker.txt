@@ -1563,7 +1563,7 @@ async function loadLicenses(){
         '<div class="small">Tạo: '+esc(date(l.created_at))+'</div></div>'+
         '<p><b>License Key:</b> <span class="key">'+esc(hint)+'</span>'+(l.key_full?' <button class="secondary" data-action="copykey">Sao chép Key</button>':'')+'</p>'+
         '<p class="small">Mã License ID: <code>'+esc(l.id)+'</code></p>'+
-        '<p class="small">Hết hạn: '+esc(date(l.expires_at))+' · Thiết bị hoạt động: '+linked+'/'+esc(l.max_devices)+' · Tổng thiết bị từng liên kết: '+total+'</p>'+
+        '<p class="small">Hết hạn: '+esc(date(l.expires_at))+' · Trạng thái liên kết: '+(linked>0?'<span class="pill active">ĐANG LIÊN KẾT</span>':'<span class="pill blocked">CHƯA LIÊN KẾT</span>')+' · Thiết bị hoạt động: <b>'+linked+'/'+esc(l.max_devices)+'</b> · Tổng thiết bị đã/đang liên kết: '+total+'</p>'+
         '<div class="actions">'+
         '<button class="'+(l.status==='active'?'danger':'')+'" data-action="toggle">'+(l.status==='active'?'Khóa License':'Mở khóa License')+'</button>'+
         '<button class="secondary" data-action="rename">Đổi tên / ghi chú</button>'+
@@ -1608,7 +1608,7 @@ function renderDevices(){
     const actions=document.createElement('div');actions.className='actions';
     const b=document.createElement('button');b.textContent=d.status==='blocked'?'Mở khóa thiết bị':'Khóa thiết bị';b.className=d.status==='blocked'?'':'danger';
     b.onclick=()=>deviceAction(d.device_id,d.status==='blocked'?'unblock':'block');
-    const reset=document.createElement('button');reset.className='secondary';reset.textContent='Đăng xuất Key khỏi thiết bị';reset.onclick=()=>deviceAction(d.device_id,'delete');
+    const reset=document.createElement('button');reset.className='danger';reset.textContent='ĐĂNG XUẤT KEY / GỠ LIÊN KẾT';reset.onclick=()=>deviceAction(d.device_id,'delete');
     const change=document.createElement('button');change.className='secondary';change.textContent='Đổi Key thiết bị';change.onclick=()=>changeDeviceKey(d.device_id);
     const copy=document.createElement('button');copy.className='secondary';copy.textContent='Sao chép Device ID';copy.onclick=()=>copyText(d.device_id);
     actions.append(b,reset,change,copy);div.append(title,info,actions);el.append(div);
@@ -1619,7 +1619,7 @@ async function copyText(value){
   catch{prompt('Sao chép nội dung này:',value);}
 }
 async function deviceAction(id,act){
-  const msg=act==='delete'?'Đăng xuất Key và gỡ liên kết khỏi thiết bị này?':(act==='block'?'Khóa thiết bị này?':'Mở khóa thiết bị này?');
+  const msg=act==='delete'?'Đăng xuất License Key khỏi thiết bị và XÓA liên kết thiết bị này? Thiết bị sẽ phải xác thực/liên kết lại từ đầu.':(act==='block'?'Khóa thiết bị này?':'Mở khóa thiết bị này?');
   if(!confirm(msg+' Thao tác này có hiệu lực ngay.'))return;
   try{await api('/admin/api/devices/'+encodeURIComponent(id)+'/'+act,'POST',{});await loadAll();}
   catch(e){alert(e.message);}
