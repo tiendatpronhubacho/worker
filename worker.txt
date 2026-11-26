@@ -1569,8 +1569,17 @@ async function loadLicenses(){
         '<button class="secondary" data-action="rename">Đổi tên / ghi chú</button>'+
         (isUnlimited?'':'<button class="secondary" data-action="extend">Gia hạn</button>')+
         '<button class="secondary" data-action="copyid">Sao chép ID</button>'+
-        '</div>';
+        '<button class="secondary" data-action="devices">Quản lý thiết bị ('+total+')</button>'+
+        '</div>'+
+        '<div class="license-devices" data-license-devices hidden></div>';
       wrap.querySelector('[data-action="toggle"]').onclick=()=>licenseAction(l.id,l.status==='active'?'revoke':'activate');
+      wrap.querySelector('[data-action="devices"]').onclick=async()=>{
+        const panel=wrap.querySelector('[data-license-devices]');
+        if(!panel.hidden){panel.hidden=true;return;}
+        if(!allDevices.length)await loadDevices();
+        renderLicenseDevices(l.id,panel);
+        panel.hidden=false;
+      };
       wrap.querySelector('[data-action="rename"]').onclick=()=>renameLicense(l.id,l.label||'');
       const extendBtn=wrap.querySelector('[data-action="extend"]');
       if(extendBtn)extendBtn.onclick=()=>extendLicense(l.id);
@@ -1579,6 +1588,43 @@ async function loadLicenses(){
       el.append(wrap);
     }
   }catch(e){document.getElementById('licenses').textContent='Lỗi tải License: '+e.message;}
+}
+function renderLicenseDevices(licenseId, container){
+  container.replaceChildren();
+  const rows=allDevices.filter(d=>String(d.license_id)===String(licenseId));
+  if(!rows.length){
+    const empty=document.createElement('p');
+    empty.className='small muted';
+    empty.textContent='License này hiện không có thiết bị đã liên kết.';
+    container.append(empty);
+    return;
+  }
+  const heading=document.createElement('p');
+  heading.className='small';
+  heading.textContent='Thiết bị thuộc License này ('+rows.length+'):';
+  container.append(heading);
+  for(const d of rows){
+    const div=document.createElement('div');div.className='item';
+    const title=document.createElement('div');title.className='item-title';
+    title.textContent=d.device_id+' — '+(d.status==='blocked'?'ĐÃ KHÓA':'ĐANG HOẠT ĐỘNG');
+    const info=document.createElement('p');info.className='small';
+    info.textContent='Tên: '+(d.label||'—')+' · App: '+(d.app_version||'—')+' · Lần cuối: '+date(d.last_seen);
+    const actions=document.createElement('div');actions.className='actions';
+    const lock=document.createElement('button');
+    lock.textContent=d.status==='blocked'?'Mở khóa thiết bị':'Khóa thiết bị';
+    lock.className=d.status==='blocked'?'':'danger';
+    lock.onclick=()=>deviceAction(d.device_id,d.status==='blocked'?'unblock':'block');
+    const logout=document.createElement('button');
+    logout.className='danger';
+    logout.textContent='ĐĂNG XUẤT KEY / GỠ LIÊN KẾT';
+    logout.onclick=()=>deviceAction(d.device_id,'delete');
+    const copy=document.createElement('button');
+    copy.className='secondary';copy.textContent='Sao chép Device ID';
+    copy.onclick=()=>copyText(d.device_id);
+    actions.append(lock,logout,copy);
+    div.append(title,info,actions);
+    container.append(div);
+  }
 }
 async function reencryptAll(){
   if(!confirm('Chạy re-encrypt toàn bộ License sang khóa v2? Yêu cầu LICENSE_ENCRYPTION_KEY đã được cấu hình.'))return;
