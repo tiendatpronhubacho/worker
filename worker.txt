@@ -1066,6 +1066,26 @@ async function adminUploadPatch(req, env) {
     });
   }
 
+  // Older versions of the uploader may already have created multiple rows
+  // with the same exact name. Keep the newest row's stable ID and remove
+  // duplicate records so the app displays only one patch for that name.
+  const duplicates = await env.DB.prepare(
+    "SELECT id,asset_id FROM patches WHERE name=? AND id<>?"
+  ).bind(name, id).all();
+  const duplicateRows = duplicates.results || [];
+  if (duplicateRows.length) {
+    await env.DB.prepare(
+      "DELETE FROM patches WHERE name=? AND id<>?"
+    ).bind(name, id).run();
+    for (const duplicate of duplicateRows) {
+      if (duplicate.asset_id) {
+        await ghDeleteAsset(env, duplicate.asset_id).catch(e => {
+          console.error("duplicate-patch-asset-cleanup-failed", String(e));
+        });
+      }
+    }
+  }
+
   return json({
     ok: true,
     id,
