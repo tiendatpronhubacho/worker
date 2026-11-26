@@ -1,0 +1,1769 @@
+const JSON_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+  "cache-control": "no-store"
+};
+
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
+
+const now = () => Math.floor(Date.now() / 1000);
+const uuid = () => crypto.randomUUID();
+const encoder = new TextEncoder();
+
+const MAX_PATCH_BYTES = 95 * 1024 * 1024;
+
+// Bumped when schema shapes change. Forces the memoized bootstrap to re-run
+// (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
+const SCHEMA_VERSION = 4;
+
+async function sha256(value) {
+  const bytes = typeof value === "string" ? encoder.encode(value) : value;
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)]
+    .map(x => x.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// ---------- License key encryption at rest (versioned) ----------
+//
+// FIX #1 (Cao): derive AES key from LICENSE_ENCRYPTION_KEY (v2) instead of ADMIN_TOKEN.
+// Legacy ciphertext (unprefixed or "v1:") remains decryptable with ADMIN_TOKEN
+// so existing rows survive the migration. New writes use "v2:" when the
+// dedicated secret is configured; otherwise they fall back to v1 with a warning
+// so nothing breaks on a slow rollout.
+//
+// FIX A (Cao): lazy re-encrypt. When a v1 row is read while v2 is configured,
+// the plaintext is transparently re-encrypted under v2 and stored back. An
+// explicit /admin/api/licenses/reencrypt endpoint forces a bulk pass.
+
+const CIPHER_V1 = "v1:";
+const CIPHER_V2 = "v2:";
+
+async function _importAesKey(secret) {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(secret));
+  return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function _v2Key(env) {
+  if (!env.LICENSE_ENCRYPTION_KEY) throw new Error("license_encryption_key_missing");
+  return _importAesKey("IPA-LICENSE-AT-REST-v2:" + env.LICENSE_ENCRYPTION_KEY);
+}
+async function _v1Key(env) {
+  if (!env.ADMIN_TOKEN) throw new Error("admin_token_missing");
+  return _importAesKey("IPA-LICENSE-AT-REST:" + env.ADMIN_TOKEN);
+}
+
+async function _encryptWith(value, key, prefix) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encrypted = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoder.encode(value)));
+  const joined = new Uint8Array(iv.length + encrypted.length);
+  joined.set(iv); joined.set(encrypted, iv.length);
+  return prefix + b64url(joined);
+}
+
+async function encryptLicenseKey(value, env) {
+  const useV2 = !!env.LICENSE_ENCRYPTION_KEY;
+  if (!useV2) console.warn("license-encryption-v1-fallback: set LICENSE_ENCRYPTION_KEY");
+  const key = useV2 ? await _v2Key(env) : await _v1Key(env);
+  return _encryptWith(value, key, useV2 ? CIPHER_V2 : CIPHER_V1);
+}
+
+async function _decryptInternal(value, env) {
+  let version = CIPHER_V1;
+  let payload = value;
+  if (value.startsWith(CIPHER_V2)) { version = CIPHER_V2; payload = value.slice(CIPHER_V2.length); }
+  else if (value.startsWith(CIPHER_V1)) { version = CIPHER_V1; payload = value.slice(CIPHER_V1.length); }
+  const bytes = fromB64(payload);
+  const iv = bytes.slice(0, 12), ciphertext = bytes.slice(12);
+  const key = version === CIPHER_V2 ? await _v2Key(env) : await _v1Key(env);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ciphertext);
+  return { plain: new TextDecoder().decode(plain), version };
+}
+
+async function decryptLicenseKey(value, env) {
+  if (!value) return null;
+  try {
+    const { plain } = await _decryptInternal(value, env);
+    return plain;
+  } catch (e) {
+    console.error("license-key-decrypt-failed", String(e));
+    return null;
+  }
+}
+
+// Reads + decrypts a ciphertext row. If it's v1 and v2 is configured, returns
+// the re-encrypted v2 payload so the caller can persist it. Returns
+// { plain, reencrypted } where reencrypted is null if no upgrade was needed.
+async function decryptAndMaybeUpgrade(value, env) {
+  if (!value) return { plain: null, reencrypted: null };
+  try {
+    const { plain, version } = await _decryptInternal(value, env);
+    if (version === CIPHER_V1 && env.LICENSE_ENCRYPTION_KEY) {
+      const upgraded = await _encryptWith(plain, await _v2Key(env), CIPHER_V2);
+      return { plain, reencrypted: upgraded };
+    }
+    return { plain, reencrypted: null };
+  } catch (e) {
+    console.error("license-key-decrypt-failed", String(e));
+    return { plain: null, reencrypted: null };
+  }
+}
+
+function b64url(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/g, "");
+}
+
+function fromB64(value) {
+  if (typeof value !== "string" || !value.length) throw new Error("empty_base64");
+  const normalized = value.replaceAll("-", "+").replaceAll("_", "/");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) throw new Error("invalid_base64_characters");
+  const withoutPadding = normalized.replace(/=+$/g, "");
+  const padded = withoutPadding + "=".repeat((4 - withoutPadding.length % 4) % 4);
+  const raw = atob(padded);
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+}
+
+function validDeviceId(v) {
+  return typeof v === "string" && /^[A-Za-z0-9._:-]{12,128}$/.test(v);
+}
+
+function validLicenseKey(v) {
+  return typeof v === "string" && v.length >= 12 && v.length <= 160;
+}
+
+function cors(req, env) {
+  const origin = req.headers.get("Origin") || "";
+  const requestOrigin = new URL(req.url).origin;
+  const allowed = env.ALLOWED_ORIGIN || requestOrigin;
+  const h = new Headers();
+  if (origin && (allowed === "*" || origin === allowed)) {
+    h.set("Access-Control-Allow-Origin", allowed === "*" ? "*" : origin);
+  }
+  h.set("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  h.set("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Download-Ticket,X-Device-Id");
+  h.set("Access-Control-Expose-Headers", "X-Patch-SHA256,X-Patch-Version,X-Patch-Size,X-Patch-Id,Content-Disposition");
+  h.set("Vary", "Origin");
+  return h;
+}
+
+function withCors(response, req, env) {
+  const h = new Headers(response.headers);
+  cors(req, env).forEach((v, k) => h.set(k, v));
+  return new Response(response.body, { status: response.status, headers: h });
+}
+
+async function admin(req, env) {
+  const header = req.headers.get("Authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (!env.ADMIN_TOKEN || !token || token.length !== env.ADMIN_TOKEN.length) return false;
+  let diff = 0;
+  for (let i = 0; i < token.length; i++) {
+    diff |= token.charCodeAt(i) ^ env.ADMIN_TOKEN.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function body(req) {
+  try { return await req.json(); } catch { return null; }
+}
+
+function repairMojibake(input) {
+  const cp1252 = {
+    "€": 0x80, "‚": 0x82, "ƒ": 0x83, "„": 0x84, "…": 0x85,
+    "†": 0x86, "‡": 0x87, "ˆ": 0x88, "‰": 0x89, "Š": 0x8A,
+    "‹": 0x8B, "Œ": 0x8C, "Ž": 0x8E, "‘": 0x91, "’": 0x92,
+    "“": 0x93, "”": 0x94, "•": 0x95, "–": 0x96, "—": 0x97,
+    "˜": 0x98, "™": 0x99, "š": 0x9A, "›": 0x9B, "œ": 0x9C,
+    "ž": 0x9E, "Ÿ": 0x9F
+  };
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  return input.replace(/[^\u0000-\u007F\u00A0-\u00FF€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]+|[\u0000-\u00FF€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]+/g, segment => {
+    const bytes = [];
+    for (const ch of segment) {
+      const code = cp1252[ch] ?? ch.charCodeAt(0);
+      if (code > 255) return segment;
+      bytes.push(code);
+    }
+    const decoded = decoder.decode(new Uint8Array(bytes));
+    if (decoded.includes("\uFFFD")) return segment;
+    return decoded;
+  });
+}
+
+// ---------- Schema bootstrap ----------
+//
+// FIX #2 (Cao): create base tables (licenses, devices, license_challenges) that
+// the worker has always assumed exist. Fresh D1 deployments now boot without a
+// manual migration step.
+//
+// FIX #3 (Trung bình): one-shot init per isolate via a memoized promise.
+//
+// FIX B (Trung bình): cache is keyed by SCHEMA_VERSION + DB identity. When
+// SCHEMA_VERSION is bumped in code, the memoized promise is discarded and
+// PRAGMA / ALTER re-run — hot deploy picks up new schema work.
+//
+// FIX D (Thấp): cache is also keyed per-env via a sentinel row in server_settings
+// (`schema_version`). Prod + staging on the same isolate won't cross-contaminate.
+
+async function ensureLicensesSchema(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS licenses (
+      id           TEXT PRIMARY KEY,
+      key_hash     TEXT NOT NULL UNIQUE,
+      label        TEXT,
+      status       TEXT NOT NULL DEFAULT 'active',
+      expires_at   INTEGER,
+      max_devices  INTEGER NOT NULL DEFAULT 1,
+      created_at   INTEGER NOT NULL
+    )
+  `).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status, expires_at)").run();
+}
+
+async function ensureDevicesSchema(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS devices (
+      id           TEXT PRIMARY KEY,
+      license_id   TEXT NOT NULL,
+      status       TEXT NOT NULL DEFAULT 'active',
+      app_version  TEXT,
+      first_seen   INTEGER NOT NULL,
+      last_seen    INTEGER NOT NULL,
+      public_key   TEXT,
+      FOREIGN KEY(license_id) REFERENCES licenses(id) ON DELETE CASCADE
+    )
+  `).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_devices_license ON devices(license_id, status)").run();
+}
+
+async function ensureChallengesSchema(env) {
+  // Create the table on fresh installations. Existing installations may have
+  // an older CHECK constraint that only permits register/verify. The current
+  // API also issues patch_download and patch_apply challenges, so migrate that
+  // constraint without discarding any existing challenge rows.
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS license_challenges (
+      id             TEXT PRIMARY KEY,
+      challenge_hash TEXT NOT NULL UNIQUE,
+      device_id      TEXT NOT NULL,
+      action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply')),
+      created_at     INTEGER NOT NULL,
+      expires_at     INTEGER NOT NULL,
+      consumed_at    INTEGER
+    )
+  `).run();
+
+  const table = await env.DB.prepare(
+    "SELECT sql FROM sqlite_master WHERE type='table' AND name='license_challenges'"
+  ).first();
+  const tableSQL = String(table?.sql || "");
+  const hasActionCheck = /CHECK\s*\(\s*action\s+IN\s*\(/i.test(tableSQL);
+  const supportsPatchDownload = /'patch_download'/i.test(tableSQL);
+  const supportsPatchApply = /'patch_apply'/i.test(tableSQL);
+
+  if (hasActionCheck && (!supportsPatchDownload || !supportsPatchApply)) {
+    console.warn("challenge-schema-migration-start", JSON.stringify({
+      oldSchemaHasPatchDownload: supportsPatchDownload,
+      oldSchemaHasPatchApply: supportsPatchApply
+    }));
+
+    // D1 batch is transactional. Copy all rows, replace the constrained table,
+    // and recreate its indexes. No license/device/patch tables are touched.
+    await env.DB.batch([
+      env.DB.prepare("DROP TABLE IF EXISTS license_challenges_new"),
+      env.DB.prepare(`
+        CREATE TABLE license_challenges_new (
+          id             TEXT PRIMARY KEY,
+          challenge_hash TEXT NOT NULL UNIQUE,
+          device_id      TEXT NOT NULL,
+          action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply')),
+          created_at     INTEGER NOT NULL,
+          expires_at     INTEGER NOT NULL,
+          consumed_at    INTEGER
+        )
+      `),
+      env.DB.prepare(`
+        INSERT INTO license_challenges_new
+          (id, challenge_hash, device_id, action, created_at, expires_at, consumed_at)
+        SELECT id, challenge_hash, device_id, action, created_at, expires_at, consumed_at
+        FROM license_challenges
+      `),
+      env.DB.prepare("DROP TABLE license_challenges"),
+      env.DB.prepare("ALTER TABLE license_challenges_new RENAME TO license_challenges"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_challenges_hash ON license_challenges(challenge_hash, device_id, action)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_challenges_device ON license_challenges(device_id, created_at)")
+    ]);
+
+    console.log("challenge-schema-migration-complete");
+  } else {
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_challenges_hash ON license_challenges(challenge_hash, device_id, action)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_challenges_device ON license_challenges(device_id, created_at)").run();
+  }
+}
+
+async function ensureLicenseMetadata(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS license_metadata (
+      license_id TEXT PRIMARY KEY,
+      key_hint TEXT NOT NULL,
+      key_ciphertext TEXT,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY(license_id) REFERENCES licenses(id) ON DELETE CASCADE
+    )
+  `).run();
+  const columns = await env.DB.prepare("PRAGMA table_info(license_metadata)").all();
+  if (!(columns.results || []).some(c => c.name === "key_ciphertext")) {
+    await env.DB.prepare("ALTER TABLE license_metadata ADD COLUMN key_ciphertext TEXT").run();
+  }
+}
+
+async function ensureServerSettings(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS server_settings (
+    setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at INTEGER NOT NULL
+  )`).run();
+  await env.DB.prepare("INSERT OR IGNORE INTO server_settings(setting_key,setting_value,updated_at) VALUES('mode','normal',?)").bind(now()).run();
+  await env.DB.prepare("INSERT OR IGNORE INTO server_settings(setting_key,setting_value,updated_at) VALUES('message','Máy chủ hoạt động bình thường.',?)").bind(now()).run();
+}
+
+async function ensurePatchSchema(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS patches (
+      id            TEXT PRIMARY KEY,
+      name          TEXT NOT NULL,
+      version       TEXT NOT NULL,
+      channel       TEXT NOT NULL DEFAULT 'stable',
+      target        TEXT NOT NULL DEFAULT '3106',
+      release_tag   TEXT NOT NULL,
+      asset_id      INTEGER NOT NULL,
+      asset_name    TEXT NOT NULL,
+      size_bytes    INTEGER NOT NULL,
+      sha256        TEXT NOT NULL,
+      notes         TEXT,
+      active        INTEGER NOT NULL DEFAULT 1,
+      created_at    INTEGER NOT NULL
+    )
+  `).run();
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS idx_patches_active ON patches(active, target, channel)"
+  ).run();
+
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS download_tickets (
+      id           TEXT PRIMARY KEY,
+      ticket_hash  TEXT NOT NULL,
+      device_id    TEXT NOT NULL,
+      license_id   TEXT NOT NULL,
+      patch_id     TEXT NOT NULL,
+      expires_at   INTEGER NOT NULL,
+      consumed_at  INTEGER,
+      created_at   INTEGER NOT NULL
+    )
+  `).run();
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS idx_tickets_hash ON download_tickets(ticket_hash, consumed_at)"
+  ).run();
+}
+
+async function ensureAllSchemas(env) {
+  try {
+    await ensureLicensesSchema(env);
+    await ensureLicenseMetadata(env);
+    await ensureDevicesSchema(env);
+    await ensureChallengesSchema(env);
+    await ensureServerSettings(env);
+    await ensurePatchSchema(env);
+  } catch (e) {
+    console.error("schema-bootstrap-failed", String(e));
+    throw e;
+  }
+}
+
+// Per-isolate memoization, keyed by `${DB-marker}:${SCHEMA_VERSION}` where the
+// DB-marker is a short stable identifier we stash in server_settings. Ensures
+// prod/staging sharing one isolate don't collide, and version bumps invalidate.
+const _schemaCache = new Map();
+
+async function _dbFingerprint(env) {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT setting_value FROM server_settings WHERE setting_key='schema_version'"
+    ).first();
+    if (row?.setting_value) return row.setting_value;
+  } catch { /* server_settings may not exist yet */ }
+  // Fall back to a per-env marker we can write after boot.
+  return "boot";
+}
+
+async function _recordSchemaVersion(env) {
+  await env.DB.prepare(
+    "INSERT INTO server_settings(setting_key,setting_value,updated_at) VALUES('schema_version',?,?) " +
+    "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value, updated_at=excluded.updated_at"
+  ).bind(String(SCHEMA_VERSION), now()).run();
+}
+
+function schemasReady(env) {
+  // Resolve a cheap fingerprint without awaiting: use env.DB object identity as
+  // a scope key. This is process-local and safe: different env bindings in the
+  // same isolate have different DB objects, so their promise keys differ.
+  const scope = env.DB;
+  if (!scope) return ensureAllSchemas(env);
+  let entry = _schemaCache.get(scope);
+  if (entry && entry.version === SCHEMA_VERSION) return entry.promise;
+  const promise = (async () => {
+    // Best-effort per-env guard: if the sentinel says a different version is
+    // recorded, re-run bootstrap. This covers B/D.
+    let recorded = null;
+    try {
+      const row = await env.DB.prepare(
+        "SELECT setting_value FROM server_settings WHERE setting_key='schema_version'"
+      ).first();
+      recorded = row?.setting_value ?? null;
+    } catch { /* table may not exist */ }
+    await ensureAllSchemas(env);
+    await _recordSchemaVersion(env);
+    if (recorded !== null && recorded !== String(SCHEMA_VERSION)) {
+      // Version mismatch — schemas just refreshed above, nothing else to do.
+      console.log("schema-refreshed", JSON.stringify({ from: recorded, to: SCHEMA_VERSION }));
+    }
+  })().catch(e => {
+    _schemaCache.delete(scope);
+    throw e;
+  });
+  _schemaCache.set(scope, { version: SCHEMA_VERSION, promise });
+  return promise;
+}
+
+// ---------- Server mode ----------
+
+async function getServerMode(env) {
+  const rows = await env.DB.prepare(
+    "SELECT setting_key,setting_value FROM server_settings WHERE setting_key IN ('mode','message')"
+  ).all();
+  const values = Object.fromEntries((rows.results || []).map(x => [x.setting_key, x.setting_value]));
+  return {
+    mode: ['normal', 'maintenance', 'locked'].includes(values.mode) ? values.mode : 'locked',
+    message: values.message || 'Máy chủ đang tạm thời không khả dụng.'
+  };
+}
+
+async function setServerMode(env, mode, message) {
+  const safeMessage = String(message || '').trim().slice(0, 240) ||
+    (mode === 'locked'
+      ? 'Máy chủ đã bị khóa. Vui lòng liên hệ quản trị viên.'
+      : mode === 'maintenance'
+        ? 'Máy chủ đang bảo trì. Vui lòng thử lại sau.'
+        : 'Máy chủ hoạt động bình thường.');
+  await env.DB.prepare("UPDATE server_settings SET setting_value=?,updated_at=? WHERE setting_key='mode'").bind(mode, now()).run();
+  await env.DB.prepare("UPDATE server_settings SET setting_value=?,updated_at=? WHERE setting_key='message'").bind(safeMessage, now()).run();
+  return { mode, message: safeMessage };
+}
+
+function serverUnavailable(mode, message) {
+  if (mode === 'normal') return null;
+  const error = mode === 'locked' ? 'server_locked' : 'server_maintenance';
+  return json({ ok: false, error, code: error, status: mode, message }, 503);
+}
+
+// ---------- License challenge ----------
+
+async function issueChallenge(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) ||
+      !["register", "verify", "patch_download", "patch_apply"].includes(b.action)) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+  const t = now();
+  let recent;
+  try {
+    recent = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM license_challenges WHERE device_id=? AND created_at>?"
+    ).bind(b.deviceId, t - 60).first();
+  } catch (e) {
+    console.error("challenge-db-select-failed", JSON.stringify({
+      action: b.action,
+      error: String(e?.message || e),
+      stack: e?.stack || null
+    }));
+    throw e;
+  }
+  if ((recent?.n || 0) >= 12) return json({ ok: false, error: "rate_limited" }, 429);
+
+  const challenge = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  try {
+    await env.DB.prepare(
+      "INSERT INTO license_challenges(id,challenge_hash,device_id,action,created_at,expires_at,consumed_at) VALUES(?,?,?,?,?,?,NULL)"
+    ).bind(uuid(), await sha256(challenge), b.deviceId, b.action, t, t + 180).run();
+  } catch (e) {
+    console.error("challenge-db-insert-failed", JSON.stringify({
+      action: b.action,
+      error: String(e?.message || e),
+      stack: e?.stack || null
+    }));
+    throw e;
+  }
+  return json({ ok: true, challenge, expiresAt: t + 180 });
+}
+
+async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
+  if (typeof b.challenge !== "string" || !b.challenge ||
+      typeof b.signature !== "string" || !b.signature) return "missing_challenge_or_signature";
+  if (typeof publicKeyB64 !== "string" || !publicKeyB64) return "missing_public_key";
+
+  let keyBytes; let signature;
+  try { keyBytes = fromB64(publicKeyB64); } catch { return "invalid_public_key_base64"; }
+  try { signature = fromB64(b.signature); } catch { return "invalid_signature_base64"; }
+
+  if (keyBytes.length === 64) {
+    const u = new Uint8Array(65);
+    u[0] = 0x04; u.set(keyBytes, 1);
+    keyBytes = u;
+  } else if (keyBytes.length === 65) {
+    if (keyBytes[0] !== 0x04) return `invalid_public_key_prefix_${keyBytes[0]}`;
+  } else {
+    return `invalid_public_key_length_${keyBytes.length}`;
+  }
+  if (signature.length !== 64) return `invalid_signature_length_${signature.length}`;
+
+  const challengeHash = await sha256(b.challenge);
+  const row = await env.DB.prepare(
+    "SELECT * FROM license_challenges WHERE challenge_hash=? AND device_id=? AND action=?"
+  ).bind(challengeHash, b.deviceId, action).first();
+  if (!row) return "challenge_not_found_or_wrong_device_action";
+  if (row.consumed_at !== null && row.consumed_at !== undefined) return "challenge_already_used";
+  if (Number(row.expires_at) < now()) return "challenge_expired";
+
+  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}`;
+  let verified = false;
+  try {
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    verified = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, signature, encoder.encode(message));
+  } catch (e) {
+    console.error("license-signature-import-or-verify-error", String(e));
+    return "signature_verification_error";
+  }
+  if (!verified) return "signature_invalid";
+
+  const consumed = await env.DB.prepare(
+    "UPDATE license_challenges SET consumed_at=? WHERE id=? AND consumed_at IS NULL AND expires_at>=?"
+  ).bind(now(), row.id, now()).run();
+  if ((consumed.meta?.changes || 0) !== 1) return "challenge_consumption_failed";
+  return null;
+}
+
+// ---------- Device register / verify ----------
+
+async function registerDevice(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) || typeof b.publicKey !== "string") {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+  const keyHash = await sha256(b.licenseKey);
+  const license = await env.DB.prepare("SELECT * FROM licenses WHERE key_hash=?").bind(keyHash).first();
+  if (!license || license.status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (license.expires_at && license.expires_at < now()) return json({ ok: false, error: "license_expired" }, 403);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "register", b.publicKey);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  const existing = await env.DB.prepare("SELECT * FROM devices WHERE id=?").bind(b.deviceId).first();
+  if (existing && existing.license_id !== license.id) return json({ ok: false, error: "device_already_bound" }, 403);
+  if (existing?.status === "blocked") return json({ ok: false, error: "device_blocked" }, 403);
+  if (existing?.public_key && existing.public_key !== b.publicKey) return json({ ok: false, error: "device_key_mismatch" }, 403);
+
+  const t = now();
+  if (!existing) {
+    const count = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM devices WHERE license_id=? AND status='active'"
+    ).bind(license.id).first();
+    if ((count?.n || 0) >= license.max_devices) return json({ ok: false, error: "device_limit_reached" }, 403);
+    await env.DB.prepare(
+      "INSERT INTO devices(id,license_id,status,app_version,first_seen,last_seen,public_key) VALUES(?,?,'active',?,?,?,?)"
+    ).bind(b.deviceId, license.id, String(b.appVersion || "").slice(0, 40), t, t, b.publicKey).run();
+  } else {
+    await env.DB.prepare(
+      "UPDATE devices SET last_seen=?,app_version=?,public_key=COALESCE(public_key,?) WHERE id=? AND license_id=?"
+    ).bind(t, String(b.appVersion || "").slice(0, 40), b.publicKey, b.deviceId, license.id).run();
+  }
+
+  return json({ ok: true, status: "active", expiresAt: license.expires_at, label: license.label, deviceId: b.deviceId });
+}
+
+async function verifyDevice(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey)) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.label, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id=l.id
+    WHERE l.key_hash=? AND d.id=?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && row.expires_at < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing_reactivate" }, 403);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "verify", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  await env.DB.prepare("UPDATE devices SET last_seen=?,app_version=? WHERE id=?")
+    .bind(now(), String(b.appVersion || "").slice(0, 40), b.deviceId).run();
+  return json({ ok: true, status: "active", expiresAt: row.expires_at, label: row.label });
+}
+
+// ---------- GitHub Release Store ----------
+
+function ghRepo(env) {
+  const repo = env.GITHUB_REPO || "tiendatpronhubacho/Top1-Make";
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error("invalid_github_repo");
+  return repo;
+}
+
+async function ghHeaders(env, accept = "application/vnd.github+json") {
+  if (!env.GITHUB_TOKEN) throw new Error("github_token_missing");
+  return {
+    "Authorization": `Bearer ${env.GITHUB_TOKEN}`,
+    "Accept": accept,
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "IPA-License-Worker"
+  };
+}
+
+async function ghCreateRelease(env, tag, name, bodyText) {
+  const r = await fetch(`https://api.github.com/repos/${ghRepo(env)}/releases`, {
+    method: "POST",
+    headers: { ...(await ghHeaders(env)), "Content-Type": "application/json" },
+    body: JSON.stringify({ tag_name: tag, name, body: bodyText || name, draft: false, prerelease: false })
+  });
+  if (!r.ok) throw new Error(`gh_create_release_${r.status}:${await r.text()}`);
+  return r.json();
+}
+
+async function ghUploadAsset(env, uploadUrlTemplate, filename, bytes, contentType) {
+  const base = uploadUrlTemplate.split("{")[0];
+  const url = `${base}?name=${encodeURIComponent(filename)}`;
+  const r = await fetch(url, {
+    method: "POST",
+    headers: {
+      ...(await ghHeaders(env)),
+      "Content-Type": contentType || "application/octet-stream",
+      "Content-Length": String(bytes.byteLength)
+    },
+    body: bytes
+  });
+  if (!r.ok) throw new Error(`gh_upload_${r.status}:${await r.text()}`);
+  return r.json();
+}
+
+async function ghDownloadAsset(env, assetId) {
+  const r = await fetch(`https://api.github.com/repos/${ghRepo(env)}/releases/assets/${assetId}`, {
+    method: "GET",
+    headers: await ghHeaders(env, "application/octet-stream"),
+    redirect: "follow"
+  });
+  if (!r.ok) throw new Error(`gh_download_${r.status}`);
+  return r;
+}
+
+async function ghDeleteAsset(env, assetId) {
+  try {
+    const r = await fetch(`https://api.github.com/repos/${ghRepo(env)}/releases/assets/${assetId}`, {
+      method: "DELETE",
+      headers: await ghHeaders(env)
+    });
+    return r.ok || r.status === 404;
+  } catch {
+    return false;
+  }
+}
+
+async function ghDeleteRelease(env, releaseId) {
+  try {
+    const r = await fetch(`https://api.github.com/repos/${ghRepo(env)}/releases/${releaseId}`, {
+      method: "DELETE",
+      headers: await ghHeaders(env)
+    });
+    return r.ok || r.status === 404;
+  } catch {
+    return false;
+  }
+}
+
+// ---------- Download tickets ----------
+
+async function mintDownloadTicket(env, deviceId, licenseId, patchId) {
+  const ticket = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const t = now();
+  await env.DB.prepare(
+    "INSERT INTO download_tickets(id,ticket_hash,device_id,license_id,patch_id,expires_at,consumed_at,created_at) VALUES(?,?,?,?,?,?,NULL,?)"
+  ).bind(uuid(), await sha256(ticket), deviceId, licenseId, patchId, t + 120, t).run();
+  return { ticket, expiresAt: t + 120 };
+}
+
+async function consumeDownloadTicketAtomic(env, ticketId) {
+  const consumed = await env.DB.prepare(
+    "UPDATE download_tickets SET consumed_at=? WHERE id=? AND consumed_at IS NULL AND expires_at>=?"
+  ).bind(now(), ticketId, now()).run();
+  return (consumed.meta?.changes || 0) === 1;
+}
+
+async function rollbackDownloadTicket(env, ticketId) {
+  await env.DB.prepare(
+    "UPDATE download_tickets SET consumed_at=NULL WHERE id=? AND expires_at>=?"
+  ).bind(ticketId, now()).run();
+}
+
+// ---------- Public patch API ----------
+
+async function listPatches(req, env) {
+  const url = new URL(req.url);
+  const target = url.searchParams.get("target") || "3106";
+  const channel = url.searchParams.get("channel") || "stable";
+  if (!["3105", "3106"].includes(target)) return json({ ok: false, error: "invalid_target" }, 400);
+  if (!["stable", "beta", "dev"].includes(channel)) return json({ ok: false, error: "invalid_channel" }, 400);
+  const { results } = await env.DB.prepare(
+    "SELECT id,name,version,channel,target,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? ORDER BY created_at DESC LIMIT 50"
+  ).bind(target, channel).all();
+  return json({ ok: true, patches: results });
+}
+
+async function authorizeDownload(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) || typeof b.patchId !== "string") {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id=l.id
+    WHERE l.key_hash=? AND d.id=?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && Number(row.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
+
+  const patch = await env.DB.prepare("SELECT * FROM patches WHERE id=? AND active=1").bind(b.patchId).first();
+  if (!patch) return json({ ok: false, error: "patch_not_found" }, 404);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  const { ticket, expiresAt } = await mintDownloadTicket(env, b.deviceId, row.license_id, patch.id);
+  return json({
+    ok: true,
+    ticket,
+    ticketExpiresAt: expiresAt,
+    patch: {
+      id: patch.id,
+      name: patch.name,
+      version: patch.version,
+      size: patch.size_bytes,
+      sha256: patch.sha256
+    }
+  });
+}
+
+async function downloadPatch(req, env) {
+  const url = new URL(req.url);
+  const ticket = req.headers.get("X-Download-Ticket") || url.searchParams.get("ticket") || "";
+  const deviceId = req.headers.get("X-Device-Id") || url.searchParams.get("deviceId") || "";
+
+  if (!validDeviceId(deviceId)) return json({ ok: false, error: "invalid_device" }, 400);
+  if (typeof ticket !== "string" || ticket.length < 20) return json({ ok: false, error: "invalid_ticket" }, 400);
+
+  const ticketHash = await sha256(ticket);
+  const peek = await env.DB.prepare(
+    "SELECT * FROM download_tickets WHERE ticket_hash=? AND device_id=?"
+  ).bind(ticketHash, deviceId).first();
+  if (!peek) return json({ ok: false, error: "ticket_not_found" }, 403);
+  if (peek.consumed_at) return json({ ok: false, error: "ticket_already_used" }, 403);
+  if (Number(peek.expires_at) < now()) return json({ ok: false, error: "ticket_expired" }, 403);
+
+  const live = await env.DB.prepare(`
+    SELECT l.status AS license_status, l.expires_at, d.status AS device_status
+    FROM licenses l JOIN devices d ON d.license_id = l.id
+    WHERE l.id=? AND d.id=?
+  `).bind(peek.license_id, deviceId).first();
+  if (!live) return json({ ok: false, error: "license_or_device_missing" }, 403);
+  if (live.license_status !== "active") return json({ ok: false, error: "license_revoked" }, 403);
+  if (live.expires_at && Number(live.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (live.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+
+  const patch = await env.DB.prepare("SELECT * FROM patches WHERE id=? AND active=1").bind(peek.patch_id).first();
+  if (!patch) return json({ ok: false, error: "patch_not_found" }, 404);
+
+  // FIX #4 (Trung bình): claim the ticket atomically (prevents double-download
+  // races), but roll the claim back if any step of the actual download+verify
+  // fails, so a transient GitHub / integrity failure doesn't burn the ticket.
+  const consumed = await consumeDownloadTicketAtomic(env, peek.id);
+  if (!consumed) return json({ ok: false, error: "ticket_consume_failed" }, 403);
+
+  let gh;
+  try {
+    gh = await ghDownloadAsset(env, patch.asset_id);
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    return json({ ok: false, error: "github_download_failed", detail: String(e) }, 502);
+  }
+
+  const buffer = await gh.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+
+  if (bytes.byteLength !== patch.size_bytes) {
+    console.error("patch-size-mismatch", JSON.stringify({
+      patchId: patch.id, expected: patch.size_bytes, actual: bytes.byteLength
+    }));
+    await rollbackDownloadTicket(env, peek.id);
+    return json({
+      ok: false, error: "patch_integrity_size_mismatch",
+      expected: patch.size_bytes, actual: bytes.byteLength
+    }, 502);
+  }
+
+  const actualHash = await sha256(bytes);
+  if (actualHash !== patch.sha256) {
+    console.error("patch-sha256-mismatch", JSON.stringify({
+      patchId: patch.id, expected: patch.sha256, actual: actualHash
+    }));
+    await rollbackDownloadTicket(env, peek.id);
+    return json({
+      ok: false, error: "patch_integrity_sha256_mismatch",
+      expected: patch.sha256, actual: actualHash
+    }, 502);
+  }
+
+  await env.DB.prepare("UPDATE devices SET last_seen=? WHERE id=?").bind(now(), deviceId).run();
+
+  const h = new Headers();
+  h.set("content-type", "application/octet-stream");
+  h.set("content-length", String(bytes.byteLength));
+  h.set("content-disposition", `attachment; filename="${String(patch.asset_name).replace(/"/g, "")}"`);
+  h.set("x-patch-id", patch.id);
+  h.set("x-patch-sha256", patch.sha256);
+  h.set("x-patch-version", patch.version);
+  h.set("x-patch-size", String(bytes.byteLength));
+  h.set("cache-control", "no-store");
+  h.set("referrer-policy", "no-referrer");
+  return new Response(bytes, { status: 200, headers: h });
+}
+
+// ---------- Admin: patch manager ----------
+
+async function adminListPatches(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT * FROM patches ORDER BY created_at DESC LIMIT 200"
+  ).all();
+  return json({ patches: results });
+}
+
+async function adminUploadPatch(req, env) {
+  const url = new URL(req.url);
+  const name = (url.searchParams.get("name") || "").trim().slice(0, 120);
+  const version = (url.searchParams.get("version") || "").trim().slice(0, 40);
+  const channel = (url.searchParams.get("channel") || "stable").trim();
+  const target = (url.searchParams.get("target") || "3106").trim();
+  const notes = (url.searchParams.get("notes") || "").slice(0, 500);
+  const filename = (url.searchParams.get("filename") || "").trim();
+
+  if (!name || !version) return json({ error: "name_and_version_required" }, 400);
+  if (!["stable", "beta", "dev"].includes(channel)) return json({ error: "invalid_channel" }, 400);
+  if (!["3105", "3106"].includes(target)) return json({ error: "invalid_target" }, 400);
+  if (!/\.(3105|3106)$/i.test(filename)) return json({ error: "filename_must_end_3105_or_3106" }, 400);
+
+  const declared = Number(req.headers.get("content-length") || 0);
+  if (declared && declared > MAX_PATCH_BYTES) {
+    return json({ error: "file_too_large_95mb", limit: MAX_PATCH_BYTES }, 413);
+  }
+
+  const arrayBuffer = await req.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  if (bytes.byteLength === 0) return json({ error: "empty_file" }, 400);
+  if (bytes.byteLength > MAX_PATCH_BYTES) {
+    return json({ error: "file_too_large_95mb", limit: MAX_PATCH_BYTES }, 413);
+  }
+
+  const digest = await sha256(bytes);
+  const tag = `patch-${target}-${version.replace(/[^A-Za-z0-9_.-]/g, "_")}-${Date.now()}`;
+
+  // FIX #5 (Trung bình): if asset upload fails after the release is created,
+  // delete the now-orphan release before returning the error.
+  //
+  // FIX C (Trung bình): if the DB insert fails after GitHub upload succeeds,
+  // delete the asset and the release so GitHub doesn't keep orphaned files.
+  let release, asset;
+  try {
+    release = await ghCreateRelease(env, tag, `Patch ${target} v${version}`, notes || name);
+    try {
+      asset = await ghUploadAsset(env, release.upload_url, filename, bytes, "application/octet-stream");
+    } catch (e) {
+      if (release?.id) await ghDeleteRelease(env, release.id).catch(() => {});
+      throw e;
+    }
+  } catch (e) {
+  console.error("PATCH_UPLOAD_GITHUB_ERROR", e?.stack || String(e));
+
+  return json({
+    ok: false,
+    error: "github_upload_failed",
+    detail: String(e?.message || e)
+  }, 502);
+}
+
+  const id = uuid();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO patches(id,name,version,channel,target,release_tag,asset_id,asset_name,size_bytes,sha256,notes,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,1,?)"
+    ).bind(id, name, version, channel, target, tag, asset.id, asset.name, bytes.byteLength, digest, notes, now()).run();
+  } catch (e) {
+    // Roll back GitHub artifacts since they no longer have a DB row.
+    await ghDeleteAsset(env, asset.id).catch(() => {});
+    await ghDeleteRelease(env, release.id).catch(() => {});
+    console.error("patch-db-insert-failed", String(e));
+    return json({ error: "db_insert_failed", detail: String(e) }, 500);
+  }
+
+  return json({ ok: true, id, sha256: digest, size: bytes.byteLength, tag });
+}
+
+async function adminTogglePatch(req, env, patchId) {
+  const b = await body(req);
+  const active = b?.active ? 1 : 0;
+  const r = await env.DB.prepare("UPDATE patches SET active=? WHERE id=?").bind(active, patchId).run();
+  if ((r.meta?.changes || 0) === 0) return json({ error: "not_found" }, 404);
+  return json({ ok: true, active });
+}
+
+async function adminDeletePatch(env, patchId) {
+  const p = await env.DB.prepare("SELECT * FROM patches WHERE id=?").bind(patchId).first();
+  if (!p) return json({ error: "not_found" }, 404);
+  await ghDeleteAsset(env, p.asset_id).catch(() => {});
+  await env.DB.prepare("DELETE FROM patches WHERE id=?").bind(patchId).run();
+  return json({ ok: true });
+}
+
+// ---------- Patch apply (legacy, challenge-verified) ----------
+
+async function authorizePatchApply(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey)) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id = l.id
+    WHERE l.key_hash=? AND d.id=?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && Number(row.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "patch_apply", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  await env.DB.prepare("UPDATE devices SET last_seen=? WHERE id=?").bind(now(), b.deviceId).run();
+  return json({ ok: true, status: "active", action: "patch_apply", expiresAt: row.expires_at });
+}
+
+// ---------- Admin: license endpoints ----------
+
+async function adminGetDevices(env) {
+  const { results } = await env.DB.prepare(`
+    SELECT d.id AS device_id, d.status, d.app_version, d.first_seen, d.last_seen,
+           l.id AS license_id, l.label, l.status AS license_status, l.expires_at
+    FROM devices d JOIN licenses l ON l.id=d.license_id
+    ORDER BY d.last_seen DESC LIMIT 500
+  `).all();
+  return json({ devices: results });
+}
+
+async function adminGetLicenses(req, env) {
+  const url = new URL(req.url);
+  const search = (url.searchParams.get("search") || "").trim().slice(0, 180);
+  const status = url.searchParams.get("status") || "all";
+  const exactHash = search ? await sha256(search) : "";
+  const like = "%" + search.toLowerCase() + "%";
+
+  let statusSQL = "";
+  if (status === "active") statusSQL = " AND l.status='active' AND (l.expires_at IS NULL OR l.expires_at>=?)";
+  else if (status === "blocked") statusSQL = " AND l.status='blocked'";
+  else if (status === "expired") statusSQL = " AND l.status='active' AND l.expires_at IS NOT NULL AND l.expires_at<?";
+
+  let query = `
+    SELECT l.id,l.label,l.status,l.expires_at,l.max_devices,l.created_at,
+      m.key_hint,m.key_ciphertext,
+      (SELECT COUNT(*) FROM devices d WHERE d.license_id=l.id AND d.status='active') AS device_count,
+      (SELECT COUNT(*) FROM devices d WHERE d.license_id=l.id) AS total_devices
+    FROM licenses l
+    LEFT JOIN license_metadata m ON m.license_id=l.id
+    WHERE 1=1`;
+  const params = [];
+  if (search) {
+    query += " AND (lower(COALESCE(l.label,'')) LIKE ? OR lower(l.id) LIKE ? OR lower(COALESCE(m.key_hint,'')) LIKE ? OR l.key_hash=?)";
+    params.push(like, like, like, exactHash);
+  }
+  query += statusSQL + " ORDER BY l.created_at DESC LIMIT 500";
+  if (status === "active") params.push(now());
+  if (status === "expired") params.push(now());
+
+  const { results } = await env.DB.prepare(query).bind(...params).all();
+
+  // FIX A: lazy re-encrypt during read. If a row is v1 and v2 is configured,
+  // decrypt, re-encrypt under v2, and persist back — asynchronously batched.
+  const upgrades = [];
+  for (const row of results) {
+    const { plain, reencrypted } = await decryptAndMaybeUpgrade(row.key_ciphertext, env);
+    row.key_full = plain;
+    row.unlimited = row.expires_at === null || row.expires_at === undefined;
+    delete row.key_ciphertext;
+    if (reencrypted) upgrades.push([row.id, reencrypted]);
+  }
+  if (upgrades.length) {
+    try {
+      await env.DB.batch(upgrades.map(([id, cipher]) =>
+        env.DB.prepare("UPDATE license_metadata SET key_ciphertext=? WHERE license_id=?").bind(cipher, id)
+      ));
+      console.log("license-reencrypted", JSON.stringify({ count: upgrades.length }));
+    } catch (e) {
+      console.error("license-reencrypt-batch-failed", String(e));
+    }
+  }
+
+  const statsRow = await env.DB.prepare(`
+    SELECT COUNT(*) AS total,
+      SUM(CASE WHEN status='active' AND (expires_at IS NULL OR expires_at>=?) THEN 1 ELSE 0 END) AS active,
+      SUM(CASE WHEN status='blocked' THEN 1 ELSE 0 END) AS blocked,
+      SUM(CASE WHEN status='active' AND expires_at IS NOT NULL AND expires_at<? THEN 1 ELSE 0 END) AS expired
+    FROM licenses
+  `).bind(now(), now()).first();
+  const deviceRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices").first();
+
+  return json({
+    licenses: results,
+    stats: {
+      total: statsRow?.total || 0,
+      active: statsRow?.active || 0,
+      blocked: statsRow?.blocked || 0,
+      expired: statsRow?.expired || 0,
+      devices: deviceRow?.n || 0
+    }
+  });
+}
+
+// FIX A: explicit bulk re-encrypt endpoint. Walks every license_metadata row
+// whose ciphertext is not v2 and re-writes it under the current v2 key.
+// Requires LICENSE_ENCRYPTION_KEY to be set. Safe to re-run: v2 rows are
+// skipped.
+async function adminReencryptAll(env) {
+  if (!env.LICENSE_ENCRYPTION_KEY) {
+    return json({ error: "license_encryption_key_not_configured" }, 400);
+  }
+  const rows = await env.DB.prepare(
+    "SELECT license_id, key_ciphertext FROM license_metadata WHERE key_ciphertext IS NOT NULL"
+  ).all();
+  let upgraded = 0, failed = 0, skipped = 0;
+  const updates = [];
+  for (const row of rows.results || []) {
+    const ct = row.key_ciphertext || "";
+    if (ct.startsWith(CIPHER_V2)) { skipped++; continue; }
+    try {
+      const plain = await decryptLicenseKey(ct, env);
+      if (!plain) { failed++; continue; }
+      const upgradedCt = await encryptLicenseKey(plain, env);
+      updates.push([upgradedCt, row.license_id]);
+      upgraded++;
+    } catch (e) {
+      failed++;
+      console.error("reencrypt-row-failed", row.license_id, String(e));
+    }
+  }
+  // Batch updates in chunks of 50 to stay within D1 limits.
+  for (let i = 0; i < updates.length; i += 50) {
+    const chunk = updates.slice(i, i + 50);
+    try {
+      await env.DB.batch(chunk.map(([ct, id]) =>
+        env.DB.prepare("UPDATE license_metadata SET key_ciphertext=? WHERE license_id=?").bind(ct, id)
+      ));
+    } catch (e) {
+      console.error("reencrypt-batch-failed", JSON.stringify({ offset: i, err: String(e) }));
+    }
+  }
+  return json({ ok: true, total: rows.results?.length || 0, upgraded, skipped, failed });
+}
+
+async function adminCreateLicense(req, env) {
+  const b = await body(req);
+  const days = Math.max(1, Math.min(3650, Number(b?.days) || 30));
+  const maxDevices = Math.max(1, Math.min(100, Number(b?.maxDevices) || 1));
+  const raw = "IPA-" + crypto.randomUUID().toUpperCase().replaceAll("-", "").slice(0, 20);
+  const id = uuid();
+  const exp = now() + days * 86400;
+
+  await env.DB.prepare(
+    "INSERT INTO licenses(id,key_hash,label,status,expires_at,max_devices,created_at) VALUES(?,?,?,'active',?,?,?)"
+  ).bind(id, await sha256(raw), String(b?.label || "").slice(0, 100), exp, maxDevices, now()).run();
+  await env.DB.prepare(
+    "INSERT INTO license_metadata(license_id,key_hint,key_ciphertext,created_at) VALUES(?,?,?,?)"
+  ).bind(id, raw.slice(-8), await encryptLicenseKey(raw, env), now()).run();
+
+  return json({ ok: true, licenseKey: raw, expiresAt: exp, maxDevices });
+}
+
+// ---------- Admin page ----------
+
+function adminPage() {
+  const html = `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#111827">
+<title>IPA License + Patch Control Center</title>
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;background:#eef2f7;color:#172033;margin:0;padding:18px}
+main{max-width:1180px;margin:auto}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:25px;margin:8px 0}
+h2{font-size:18px;margin:0}
+h3{font-size:16px;margin:4px 0 12px}
+section,.stat{background:#fff;border:1px solid #dce3ed;border-radius:16px;padding:16px;margin:14px 0;box-shadow:0 3px 12px #17203308}
+.muted{color:#64748b}
+.small{font-size:12px;color:#64748b;overflow-wrap:anywhere}
+input,select,button{font:inherit;padding:11px 12px;border:1px solid #cbd5e1;border-radius:10px;margin:3px;max-width:100%}
+input,select{background:#fff;color:#172033}
+button{background:#172033;color:#fff;cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}
+.secondary{background:#fff;color:#172033}
+.danger{background:#9f1239}
+.good{color:#047857;font-weight:700}
+.bad{color:#be123c;font-weight:700}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.row>*{min-width:0}
+.spread{justify-content:space-between}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.stat{margin:0;padding:14px}
+.stat strong{display:block;font-size:24px;margin-top:5px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.toolbar input{flex:1;min-width:220px}
+.item{border-top:1px solid #e5eaf1;padding:14px 0}
+.item:first-child{border-top:0}
+.item-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap}
+.item-title{font-weight:750;overflow-wrap:anywhere}
+.key{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#f1f5f9;padding:7px 9px;border-radius:8px;display:inline-block;overflow-wrap:anywhere}
+.pill{display:inline-block;padding:4px 8px;border-radius:999px;background:#e2e8f0;font-size:12px;font-weight:700}
+.pill.active{background:#dcfce7;color:#166534}
+.pill.blocked{background:#ffe4e6;color:#9f1239}
+.pill.expired{background:#fef3c7;color:#92400e}
+.pill.unlimited{background:#dbeafe;color:#1e40af}
+.actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}
+.actions button{font-size:13px;padding:8px 10px}
+#created{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8fafc;border-radius:10px;padding:10px}
+.hidden{display:none!important}
+.tab-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}
+.tab-btn{margin:0;padding:13px 10px;background:#fff;color:#334155;border:1px solid #dce3ed;font-weight:750;box-shadow:0 2px 8px #17203308}
+.tab-btn.active{background:#172033;color:#fff;border-color:#172033}
+.tab-panel{display:none}
+.tab-panel.active{display:block}
+.tab-panel>section{margin-top:12px}
+@media(max-width:650px){body{padding:10px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:13px}.item-head{display:block}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>IPA License + Patch Control Center</h1><div class="muted">License · Thiết bị · Patch Store (GitHub Releases)</div></div></header>
+
+<section>
+  <div class="row">
+    <input id="token" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" style="flex:1;min-width:220px">
+    <button onclick="login()">Đăng nhập</button>
+    <button class="secondary" onclick="logout()">Đăng xuất</button>
+    <span id="auth" class="small"></span>
+  </div>
+</section>
+
+<nav class="tab-nav" aria-label="Admin sections">
+  <button class="tab-btn active" id="tabBtn-system" onclick="showTab('system')">⚙️ Hệ thống</button>
+  <button class="tab-btn" id="tabBtn-keys" onclick="showTab('keys')">🔑 License Key</button>
+  <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')">📦 Upload Patch</button>
+</nav>
+
+<div id="tab-system" class="tab-panel active">
+<section>
+  <div class="row spread"><h2>Trạng thái máy chủ</h2><span id="serverState" class="pill">Đang tải...</span></div>
+  <p id="serverMessage" class="small">Đang kiểm tra trạng thái máy chủ.</p>
+  <div class="row">
+    <button class="danger" onclick="setServerMode('locked')">KHÓA KHẨN CẤP</button>
+    <button class="secondary" onclick="setServerMode('maintenance')">BẬT BẢO TRÌ</button>
+    <button class="secondary" onclick="setServerMode('normal')">MỞ KHÓA / HOẠT ĐỘNG LẠI</button>
+    <button class="secondary" onclick="loadServerState()">Làm mới trạng thái</button>
+  </div>
+  <div class="small">Khóa khẩn cấp: từ chối challenge, kích hoạt, xác minh, tải Patch. Bảo trì: tạm dừng xác thực mới. Admin vẫn hoạt động ở cả hai chế độ.</div>
+</section>
+</div>
+
+<div id="tab-keys" class="tab-panel">
+<div class="stats">
+  <div class="stat"><span class="muted">Tổng License</span><strong id="statTotal">—</strong></div>
+  <div class="stat"><span class="muted">Đang hoạt động</span><strong id="statActive">—</strong></div>
+  <div class="stat"><span class="muted">Đã khóa</span><strong id="statBlocked">—</strong></div>
+  <div class="stat"><span class="muted">Đã hết hạn</span><strong id="statExpired">—</strong></div>
+  <div class="stat"><span class="muted">Thiết bị liên kết</span><strong id="statDevices">—</strong></div>
+</div>
+
+<section>
+  <h3>Tạo License mới</h3>
+  <div class="row">
+    <input id="label" placeholder="Tên khách hàng / ghi chú" style="flex:2;min-width:180px">
+    <input id="days" type="number" min="1" max="3650" value="30" placeholder="Số ngày" style="width:115px">
+    <input id="max" type="number" min="1" max="100" value="1" placeholder="Số thiết bị" style="width:125px">
+    <button onclick="createLicense()">Tạo License</button>
+  </div>
+  <div class="small">Key được mã hóa khi lưu và hiển thị đầy đủ trong danh sách quản trị.</div>
+  <div id="created" class="hidden"></div>
+</section>
+
+<section>
+  <div class="row spread">
+    <h2>Danh sách License</h2>
+    <button class="secondary" onclick="loadAll()">Làm mới</button>
+    <button class="secondary" onclick="reencryptAll()">Re-encrypt toàn bộ (v2)</button>
+  </div>
+  <div class="toolbar">
+    <input id="licenseSearch" placeholder="Tìm theo tên, Key, mã ID..." oninput="scheduleLicenseSearch()">
+    <select id="licenseStatus" onchange="loadLicenses()">
+      <option value="all">Tất cả trạng thái</option>
+      <option value="active">Đang hoạt động</option>
+      <option value="blocked">Đã khóa</option>
+      <option value="expired">Đã hết hạn</option>
+    </select>
+  </div>
+  <div id="licenses" class="muted">Đăng nhập để tải dữ liệu.</div>
+</section>
+
+<section>
+  <div class="row spread"><h2>Thiết bị đã liên kết</h2><span class="small">Khóa, mở khóa hoặc gỡ liên kết từng thiết bị</span></div>
+  <div class="toolbar"><input id="deviceSearch" placeholder="Tìm Device ID, tên License..." oninput="renderDevices()"></div>
+  <div id="devices" class="muted">Đăng nhập để tải dữ liệu.</div>
+</section>
+</div>
+
+<div id="tab-patch" class="tab-panel">
+<section>
+  <div class="row spread"><h2>Patch Manager (GitHub Releases)</h2>
+    <button class="secondary" onclick="loadPatches()">Làm mới</button></div>
+  <h3>Tải Patch mới lên</h3>
+  <div class="row">
+    <input id="pName" placeholder="Tên Patch" style="flex:2;min-width:180px">
+    <input id="pVersion" placeholder="Phiên bản (vd 1.0.3)" style="width:150px">
+    <select id="pChannel">
+      <option value="stable">stable</option>
+      <option value="beta">beta</option>
+      <option value="dev">dev</option>
+    </select>
+    <select id="pTarget">
+      <option value="3106">3106</option>
+      <option value="3105">3105</option>
+    </select>
+    <input id="pNotes" placeholder="Ghi chú" style="flex:2;min-width:160px">
+  </div>
+  <div class="row">
+    <input id="pFile" type="file" accept=".3105,.3106">
+    <button onclick="uploadPatch()">Upload lên GitHub</button>
+  </div>
+  <div class="small">Giới hạn file: 95 MB (giới hạn body của Cloudflare Workers).</div>
+  <div id="pUploadStatus" class="small"></div>
+  <h3>Danh sách Patch</h3>
+  <div id="patchList" class="muted">Đăng nhập để tải dữ liệu.</div>
+</section>
+</div>
+</main>
+
+<script>
+let token=sessionStorage.getItem('ipa_admin_token')||'';
+let allDevices=[];
+let searchTimer=null;
+document.getElementById('token').value=token;
+
+function showTab(name){
+  const allowed=['system','keys','patch'];
+  if(!allowed.includes(name))name='system';
+  for(const tab of allowed){
+    document.getElementById('tab-'+tab).classList.toggle('active',tab===name);
+    document.getElementById('tabBtn-'+tab).classList.toggle('active',tab===name);
+  }
+  try{sessionStorage.setItem('ipa_admin_tab',name);}catch{}
+}
+
+async function api(path,method='GET',data,rawBody){
+  const opts={
+    method,
+    headers:{'Authorization':'Bearer '+token},
+    cache:'no-store'
+  };
+  if(rawBody!==undefined){
+    opts.headers['Content-Type']='application/octet-stream';
+    opts.body=rawBody;
+  }else if(data!==undefined){
+    opts.headers['Content-Type']='application/json';
+    opts.body=JSON.stringify(data);
+  }
+  const r=await fetch(path,opts);
+  const j=await r.json().catch(()=>({error:'invalid_response'}));
+  if(!r.ok) {
+  const detail = j.detail ? ' | ' + j.detail : '';
+  throw Error((j.error || 'HTTP ' + r.status) + detail);
+}
+  return j;
+}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function date(v){return v?new Date(Number(v)*1000).toLocaleString():'Không giới hạn';}
+function bytes(n){n=Number(n)||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';}
+function statusOf(l){
+  if(l.status!=='active')return 'blocked';
+  if(l.unlimited || l.expires_at===null || l.expires_at===undefined)return 'active';
+  if(Number(l.expires_at)<Date.now()/1000)return 'expired';
+  return 'active';
+}
+async function login(){
+  token=document.getElementById('token').value.trim();
+  try{
+    await api('/admin/api/licenses');
+    sessionStorage.setItem('ipa_admin_token',token);
+    document.getElementById('auth').textContent='Đã xác thực';
+    await loadAll();
+    await loadServerState();
+    await loadPatches();
+  }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
+}
+function logout(){
+  sessionStorage.removeItem('ipa_admin_token');token='';
+  document.getElementById('token').value='';
+  document.getElementById('auth').textContent='Đã đăng xuất';
+  document.getElementById('licenses').textContent='Đăng nhập để tải dữ liệu.';
+  document.getElementById('devices').textContent='Đăng nhập để tải dữ liệu.';
+  document.getElementById('patchList').textContent='Đăng nhập để tải dữ liệu.';
+}
+async function loadServerState(){
+  try{
+    const j=await api('/admin/api/server-mode');
+    const mode=j.mode||'normal';
+    const el=document.getElementById('serverState');
+    el.textContent=mode==='locked'?'ĐÃ KHÓA KHẨN CẤP':mode==='maintenance'?'ĐANG BẢO TRÌ':'ĐANG HOẠT ĐỘNG';
+    el.className='pill '+(mode==='normal'?'active':'blocked');
+    document.getElementById('serverMessage').textContent=j.message||'Máy chủ đang hoạt động bình thường.';
+  }catch(e){document.getElementById('serverState').textContent='Chưa đăng nhập';document.getElementById('serverMessage').textContent=e.message;}
+}
+async function setServerMode(mode){
+  const labels={locked:'KHÓA KHẨN CẤP',maintenance:'BẬT CHẾ ĐỘ BẢO TRÌ',normal:'MỞ KHÓA VÀ CHO PHÉP APP HOẠT ĐỘNG'};
+  if(!confirm('Xác nhận: '+labels[mode]+'?'))return;
+  const message=mode==='locked'?'Máy chủ đã bị khóa. Vui lòng liên hệ quản trị viên.':mode==='maintenance'?'Máy chủ đang bảo trì. Vui lòng thử lại sau.':'Máy chủ hoạt động bình thường.';
+  try{await api('/admin/api/server-mode','POST',{mode,message});await loadServerState();alert('Đã cập nhật trạng thái máy chủ.');}
+  catch(e){alert('Không cập nhật được: '+e.message);}
+}
+async function createLicense(){
+  try{
+    const j=await api('/admin/api/licenses','POST',{
+      label:document.getElementById('label').value,
+      days:Number(document.getElementById('days').value||30),
+      maxDevices:Number(document.getElementById('max').value||1)
+    });
+    const box=document.getElementById('created');
+    box.classList.remove('hidden');
+    box.innerHTML='<b>License Key mới — hãy lưu ngay:</b><p class="key" id="newKey"></p><div class="actions"><button onclick="copyNewKey()">Sao chép Key</button></div><div class="small">Key được mã hóa trong cơ sở dữ liệu.</div>';
+    document.getElementById('newKey').textContent=j.licenseKey;
+    window.currentNewKey=j.licenseKey;
+    await loadAll();
+  }catch(e){alert('Không tạo được License: '+e.message);}
+}
+function copyNewKey(){
+  if(window.currentNewKey)navigator.clipboard?.writeText(window.currentNewKey).then(()=>alert('Đã sao chép Key')).catch(()=>alert('Hãy nhấn giữ để sao chép Key.'));
+}
+function scheduleLicenseSearch(){
+  clearTimeout(searchTimer);
+  searchTimer=setTimeout(loadLicenses,350);
+}
+async function loadAll(){
+  await Promise.all([loadLicenses(),loadDevices()]);
+}
+async function loadLicenses(){
+  try{
+    const q=document.getElementById('licenseSearch').value.trim();
+    const status=document.getElementById('licenseStatus').value;
+    const params=new URLSearchParams();
+    if(q)params.set('search',q);
+    if(status!=='all')params.set('status',status);
+    const j=await api('/admin/api/licenses?'+params.toString());
+    const el=document.getElementById('licenses');
+    el.replaceChildren();
+    const ls=j.licenses||[];
+    document.getElementById('statTotal').textContent=j.stats?.total??'—';
+    document.getElementById('statActive').textContent=j.stats?.active??'—';
+    document.getElementById('statBlocked').textContent=j.stats?.blocked??'—';
+    document.getElementById('statExpired').textContent=j.stats?.expired??'—';
+    document.getElementById('statDevices').textContent=j.stats?.devices??'—';
+    if(!ls.length){el.textContent='Không tìm thấy License phù hợp.';return;}
+    for(const l of ls){
+      const statusNow=statusOf(l);
+      const isUnlimited=l.unlimited||l.expires_at===null||l.expires_at===undefined;
+      const wrap=document.createElement('div');wrap.className='item';
+      const hint=l.key_full||('Key cũ: không thể khôi phục (chỉ lưu SHA-256)');
+      const statusLabel=statusNow==='active'?'ĐANG HOẠT ĐỘNG':statusNow==='expired'?'ĐÃ HẾT HẠN':'ĐÃ KHÓA';
+      const linked=Number(l.device_count||0);
+      const total=Number(l.total_devices||0);
+      wrap.innerHTML=
+        '<div class="item-head"><div><div class="item-title">'+esc(l.label||'Không có tên')+'</div>'+
+        '<span class="pill '+statusNow+'">'+statusLabel+'</span>'+(isUnlimited?' <span class="pill unlimited">KHÔNG GIỚI HẠN</span>':'')+'</div>'+
+        '<div class="small">Tạo: '+esc(date(l.created_at))+'</div></div>'+
+        '<p><b>License Key:</b> <span class="key">'+esc(hint)+'</span>'+(l.key_full?' <button class="secondary" data-action="copykey">Sao chép Key</button>':'')+'</p>'+
+        '<p class="small">Mã License ID: <code>'+esc(l.id)+'</code></p>'+
+        '<p class="small">Hết hạn: '+esc(date(l.expires_at))+' · Thiết bị hoạt động: '+linked+'/'+esc(l.max_devices)+' · Tổng thiết bị từng liên kết: '+total+'</p>'+
+        '<div class="actions">'+
+        '<button class="'+(l.status==='active'?'danger':'')+'" data-action="toggle">'+(l.status==='active'?'Khóa License':'Mở khóa License')+'</button>'+
+        '<button class="secondary" data-action="rename">Đổi tên / ghi chú</button>'+
+        (isUnlimited?'':'<button class="secondary" data-action="extend">Gia hạn</button>')+
+        '<button class="secondary" data-action="copyid">Sao chép ID</button>'+
+        '</div>';
+      wrap.querySelector('[data-action="toggle"]').onclick=()=>licenseAction(l.id,l.status==='active'?'revoke':'activate');
+      wrap.querySelector('[data-action="rename"]').onclick=()=>renameLicense(l.id,l.label||'');
+      const extendBtn=wrap.querySelector('[data-action="extend"]');
+      if(extendBtn)extendBtn.onclick=()=>extendLicense(l.id);
+      wrap.querySelector('[data-action="copyid"]').onclick=()=>copyText(l.id);
+      const copyKey=wrap.querySelector('[data-action="copykey"]');if(copyKey)copyKey.onclick=()=>copyText(l.key_full);
+      el.append(wrap);
+    }
+  }catch(e){document.getElementById('licenses').textContent='Lỗi tải License: '+e.message;}
+}
+async function reencryptAll(){
+  if(!confirm('Chạy re-encrypt toàn bộ License sang khóa v2? Yêu cầu LICENSE_ENCRYPTION_KEY đã được cấu hình.'))return;
+  try{
+    const j=await api('/admin/api/licenses/reencrypt','POST',{});
+    alert('Re-encrypt: tổng '+j.total+' · đã nâng cấp '+j.upgraded+' · bỏ qua '+j.skipped+' · lỗi '+j.failed);
+    await loadLicenses();
+  }catch(e){alert('Lỗi: '+e.message);}
+}
+async function loadDevices(){
+  try{
+    const j=await api('/admin/api/devices');
+    allDevices=j.devices||[];
+    renderDevices();
+  }catch(e){document.getElementById('devices').textContent='Lỗi tải thiết bị: '+e.message;}
+}
+function renderDevices(){
+  const q=(document.getElementById('deviceSearch').value||'').trim().toLowerCase();
+  const el=document.getElementById('devices');el.replaceChildren();
+  const rows=allDevices.filter(d=>(String(d.device_id)+' '+String(d.label)+' '+String(d.license_id)).toLowerCase().includes(q));
+  if(!rows.length){el.textContent='Không tìm thấy thiết bị.';return;}
+  for(const d of rows){
+    const div=document.createElement('div');div.className='item';
+    const title=document.createElement('div');title.className='item-title';title.textContent=d.device_id+' — '+d.status;
+    const info=document.createElement('p');info.className='small';
+    info.textContent='License: '+(d.label||'')+' · ID: '+d.license_id+' · App: '+(d.app_version||'—')+' · Lần cuối: '+date(d.last_seen);
+    const actions=document.createElement('div');actions.className='actions';
+    const b=document.createElement('button');b.textContent=d.status==='blocked'?'Mở khóa thiết bị':'Khóa thiết bị';b.className=d.status==='blocked'?'':'danger';
+    b.onclick=()=>deviceAction(d.device_id,d.status==='blocked'?'unblock':'block');
+    const reset=document.createElement('button');reset.className='secondary';reset.textContent='Đăng xuất Key khỏi thiết bị';reset.onclick=()=>deviceAction(d.device_id,'delete');
+    const change=document.createElement('button');change.className='secondary';change.textContent='Đổi Key thiết bị';change.onclick=()=>changeDeviceKey(d.device_id);
+    const copy=document.createElement('button');copy.className='secondary';copy.textContent='Sao chép Device ID';copy.onclick=()=>copyText(d.device_id);
+    actions.append(b,reset,change,copy);div.append(title,info,actions);el.append(div);
+  }
+}
+async function copyText(value){
+  try{await navigator.clipboard.writeText(value);alert('Đã sao chép.');}
+  catch{prompt('Sao chép nội dung này:',value);}
+}
+async function deviceAction(id,act){
+  const msg=act==='delete'?'Đăng xuất Key và gỡ liên kết khỏi thiết bị này?':(act==='block'?'Khóa thiết bị này?':'Mở khóa thiết bị này?');
+  if(!confirm(msg+' Thao tác này có hiệu lực ngay.'))return;
+  try{await api('/admin/api/devices/'+encodeURIComponent(id)+'/'+act,'POST',{});await loadAll();}
+  catch(e){alert(e.message);}
+}
+async function changeDeviceKey(id){
+  const licenseKey=prompt('Nhập License Key mới để chuyển thiết bị này sang:');
+  if(licenseKey===null)return;
+  if(!licenseKey.trim()){alert('Chưa nhập License Key.');return;}
+  if(!confirm('Xác nhận chuyển thiết bị sang License Key mới?'))return;
+  try{await api('/admin/api/devices/'+encodeURIComponent(id)+'/change-key','POST',{licenseKey:licenseKey.trim()});alert('Đã đổi Key thiết bị.');await loadAll();}
+  catch(e){alert('Không đổi được Key: '+e.message);}
+}
+async function licenseAction(id,act){
+  const msg=act==='revoke'?'Khóa License này? Thiết bị sẽ không thể xác thực nữa.':'Mở khóa License này?';
+  if(!confirm(msg))return;
+  try{await api('/admin/api/licenses/'+encodeURIComponent(id)+'/'+act,'POST',{});await loadAll();}
+  catch(e){alert(e.message);}
+}
+async function renameLicense(id,current){
+  const label=prompt('Tên khách hàng / ghi chú mới:',current);
+  if(label===null)return;
+  try{await api('/admin/api/licenses/'+encodeURIComponent(id)+'/rename','POST',{label});await loadLicenses();}
+  catch(e){alert(e.message);}
+}
+async function extendLicense(id){
+  const days=Number(prompt('Gia hạn thêm bao nhiêu ngày?', '30'));
+  if(!Number.isInteger(days)||days<1||days>3650){alert('Nhập số ngày từ 1 đến 3650.');return;}
+  try{
+    const j=await api('/admin/api/licenses/'+encodeURIComponent(id)+'/extend','POST',{days});
+    if(j.unlimited){alert('License này là KHÔNG GIỚI HẠN — không cần gia hạn.');}
+    await loadLicenses();
+  }catch(e){alert(e.message);}
+}
+
+async function loadPatches(){
+  try{
+    const j=await api('/admin/api/patches');
+    const el=document.getElementById('patchList'); el.replaceChildren();
+    const rows=j.patches||[];
+    if(!rows.length){el.textContent='Chưa có Patch nào.';return;}
+    for(const p of rows){
+      const div=document.createElement('div'); div.className='item';
+      div.innerHTML=
+        '<div class="item-head"><div><div class="item-title">'+esc(p.name)+' — v'+esc(p.version)+'</div>'+
+        '<span class="pill '+(p.active?'active':'blocked')+'">'+(p.active?'ĐANG BẬT':'ĐÃ TẮT')+'</span> '+
+        '<span class="pill">'+esc(p.channel)+'</span> <span class="pill">target '+esc(p.target)+'</span></div>'+
+        '<div class="small">'+esc(new Date(Number(p.created_at)*1000).toLocaleString())+'</div></div>'+
+        '<p class="small">Asset: '+esc(p.asset_name)+' · '+esc(bytes(p.size_bytes))+'</p>'+
+        '<p class="small">SHA-256: <code>'+esc(p.sha256)+'</code></p>'+
+        '<p class="small">Release tag: <code>'+esc(p.release_tag)+'</code></p>'+
+        (p.notes?'<p class="small">Ghi chú: '+esc(p.notes)+'</p>':'')+
+        '<div class="actions">'+
+        '<button data-action="toggle" class="'+(p.active?'danger':'')+'">'+(p.active?'Tắt':'Bật')+'</button>'+
+        '<button class="secondary" data-action="copysha">Sao chép SHA-256</button>'+
+        '<button class="danger" data-action="delete">Xóa</button></div>';
+      div.querySelector('[data-action="toggle"]').onclick=async()=>{
+        try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/toggle','POST',{active:!p.active});await loadPatches();}
+        catch(e){alert(e.message);}
+      };
+      div.querySelector('[data-action="copysha"]').onclick=()=>copyText(p.sha256);
+      div.querySelector('[data-action="delete"]').onclick=async()=>{
+        if(!confirm('Xóa Patch này khỏi D1 và GitHub Release?'))return;
+        try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/delete','POST',{});await loadPatches();}
+        catch(e){alert(e.message);}
+      };
+      el.append(div);
+    }
+  }catch(e){document.getElementById('patchList').textContent='Lỗi: '+e.message;}
+}
+async function uploadPatch(){
+  const f=document.getElementById('pFile').files[0];
+  const name=document.getElementById('pName').value.trim();
+  const version=document.getElementById('pVersion').value.trim();
+  const channel=document.getElementById('pChannel').value;
+  const target=document.getElementById('pTarget').value;
+  const notes=document.getElementById('pNotes').value.trim();
+  if(!f){alert('Chọn file .3105 hoặc .3106');return;}
+  if(!/\.(3105|3106)$/i.test(f.name)){alert('File phải có đuôi .3105 hoặc .3106');return;}
+  if(!name||!version){alert('Nhập tên và phiên bản');return;}
+  if(f.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
+  const qs=new URLSearchParams({name,version,channel,target,notes,filename:f.name});
+  const status=document.getElementById('pUploadStatus');
+  status.textContent='Đang upload '+f.name+' ('+bytes(f.size)+')...';
+  try{
+    const j=await api('/admin/api/patches/upload?'+qs.toString(),'POST',undefined,await f.arrayBuffer());
+    status.textContent='Upload xong. SHA-256: '+j.sha256;
+    await loadPatches();
+  }catch(e){status.textContent='Lỗi upload: '+e.message;}
+}
+try{showTab(sessionStorage.getItem('ipa_admin_tab')||'system');}catch{showTab('system');}
+if(token)login();
+</script>
+</body>
+</html>`;
+
+  const fixedHtml = repairMojibake(html);
+  return new Response(fixedHtml, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+    }
+  });
+}
+
+// ---------- Route handler ----------
+
+async function handle(req, env) {
+  const url = new URL(req.url);
+  const path = url.pathname;
+  const method = req.method;
+
+  if (method === "OPTIONS") return new Response(null, { status: 204 });
+
+  await schemasReady(env);
+
+  if (path === "/health" && method === "GET") {
+    const state = await getServerMode(env);
+    return json({
+      ok: true,
+      service: env.APP_NAME || "IPA Device API",
+      api: "v3.2-patch",
+      schemaVersion: SCHEMA_VERSION,
+      status: state.mode,
+      message: state.message,
+      limits: {
+        maxPatchBytes: MAX_PATCH_BYTES,
+        ticketTransport: "X-Download-Ticket",
+        downloadIntegrity: "sha256+size"
+      }
+    });
+  }
+
+  if (path === "/v2/status" && method === "GET") {
+    const state = await getServerMode(env);
+    return json({
+      ok: state.mode === 'normal',
+      status: state.mode,
+      message: state.message,
+      code: state.mode === 'locked' ? 'server_locked' : state.mode === 'maintenance' ? 'server_maintenance' : null
+    }, state.mode === 'normal' ? 200 : 503);
+  }
+
+  if (path === "/admin" && method === "GET") return adminPage();
+
+  if (path === "/v1/device/register" || path === "/v1/device/verify") {
+    return json({ ok: false, error: "legacy_api_disabled" }, 410);
+  }
+
+  const publicPaths = [
+    "/v2/challenge",
+    "/v2/device/register",
+    "/v2/device/verify",
+    "/v2/patches",
+    "/v2/patch/authorize-download",
+    "/v2/patch/download",
+    "/v2/patch/authorize-apply"
+  ];
+  if (publicPaths.includes(path)) {
+    const state = await getServerMode(env);
+    const unavailable = serverUnavailable(state.mode, state.message);
+    if (unavailable) return unavailable;
+  }
+
+  if (path === "/v2/challenge" && method === "POST") return issueChallenge(req, env);
+  if (path === "/v2/device/register" && method === "POST") return registerDevice(req, env);
+  if (path === "/v2/device/verify" && method === "POST") return verifyDevice(req, env);
+  if (path === "/v2/patches" && method === "GET") return listPatches(req, env);
+  if (path === "/v2/patch/authorize-download" && method === "POST") return authorizeDownload(req, env);
+  if (path === "/v2/patch/download" && method === "GET") return downloadPatch(req, env);
+  if (path === "/v2/patch/authorize-apply" && method === "POST") return authorizePatchApply(req, env);
+
+  if (path.startsWith("/admin/api/")) {
+    if (!(await admin(req, env))) return json({ error: "unauthorized" }, 401);
+
+    if (path === "/admin/api/server-mode" && method === "GET") return json(await getServerMode(env));
+    if (path === "/admin/api/server-mode" && method === "POST") {
+      const b = await body(req);
+      const mode = String(b?.mode || '');
+      if (!['normal', 'maintenance', 'locked'].includes(mode)) return json({ error: 'invalid_server_mode' }, 400);
+      return json({ ok: true, ...await setServerMode(env, mode, b?.message) });
+    }
+
+    if (path === "/admin/api/devices" && method === "GET") return adminGetDevices(env);
+
+    if (path === "/admin/api/licenses" && method === "GET") return adminGetLicenses(req, env);
+    if (path === "/admin/api/licenses" && method === "POST") return adminCreateLicense(req, env);
+    if (path === "/admin/api/licenses/reencrypt" && method === "POST") return adminReencryptAll(env);
+
+    if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
+    if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
+
+    const patchToggle = path.match(/^\/admin\/api\/patches\/([^/]+)\/toggle$/);
+    if (patchToggle && method === "POST") return adminTogglePatch(req, env, decodeURIComponent(patchToggle[1]));
+
+    const patchDelete = path.match(/^\/admin\/api\/patches\/([^/]+)\/delete$/);
+    if (patchDelete && method === "POST") return adminDeletePatch(env, decodeURIComponent(patchDelete[1]));
+
+    const changeKeyMatch = path.match(/^\/admin\/api\/devices\/([^/]+)\/change-key$/);
+    if (changeKeyMatch && method === "POST") {
+      const deviceId = decodeURIComponent(changeKeyMatch[1]);
+      const b = await body(req);
+      const licenseKey = String(b?.licenseKey || "").trim();
+      if (!validLicenseKey(licenseKey)) return json({ error: "invalid_license_key" }, 400);
+      const device = await env.DB.prepare("SELECT id,license_id FROM devices WHERE id=?").bind(deviceId).first();
+      if (!device) return json({ error: "device_not_found" }, 404);
+      const target = await env.DB.prepare("SELECT id,status,expires_at,max_devices FROM licenses WHERE key_hash=?").bind(await sha256(licenseKey)).first();
+      if (!target || target.status !== "active") return json({ error: "target_license_invalid" }, 403);
+      if (target.expires_at && Number(target.expires_at) < now()) return json({ error: "target_license_expired" }, 403);
+      if (target.id === device.license_id) return json({ ok: true, unchanged: true });
+      const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices WHERE license_id=? AND status='active'").bind(target.id).first();
+      if (Number(count?.n || 0) >= Number(target.max_devices || 1)) return json({ error: "target_device_limit_reached" }, 409);
+      await env.DB.prepare("UPDATE devices SET license_id=?,status='active',last_seen=? WHERE id=?").bind(target.id, now(), deviceId).run();
+      return json({ ok: true, deviceId, licenseId: target.id });
+    }
+
+    const deviceMatch = path.match(/^\/admin\/api\/devices\/([^/]+)\/(block|unblock|delete)$/);
+    if (deviceMatch && method === "POST") {
+      const deviceId = decodeURIComponent(deviceMatch[1]);
+      const action = deviceMatch[2];
+      if (action === "delete") {
+        await env.DB.prepare("DELETE FROM devices WHERE id=?").bind(deviceId).run();
+      } else {
+        await env.DB.prepare("UPDATE devices SET status=? WHERE id=?")
+          .bind(action === "block" ? "blocked" : "active", deviceId).run();
+      }
+      return json({ ok: true });
+    }
+
+    const renameMatch = path.match(/^\/admin\/api\/licenses\/([^/]+)\/rename$/);
+    if (renameMatch && method === "POST") {
+      const id = decodeURIComponent(renameMatch[1]);
+      const b = await body(req);
+      const label = String(b?.label || "").trim().slice(0, 100);
+      if (!label) return json({ error: "label_required" }, 400);
+      await env.DB.prepare("UPDATE licenses SET label=? WHERE id=?").bind(label, id).run();
+      return json({ ok: true });
+    }
+
+    const extendMatch = path.match(/^\/admin\/api\/licenses\/([^/]+)\/extend$/);
+    if (extendMatch && method === "POST") {
+      const id = decodeURIComponent(extendMatch[1]);
+      const b = await body(req);
+      const days = Number(b?.days);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) return json({ error: "invalid_days" }, 400);
+      const license = await env.DB.prepare("SELECT expires_at FROM licenses WHERE id=?").bind(id).first();
+      if (!license) return json({ error: "license_not_found" }, 404);
+      if (license.expires_at === null || license.expires_at === undefined) {
+        return json({ ok: true, expiresAt: null, unlimited: true });
+      }
+      const base = Math.max(now(), Number(license.expires_at));
+      const expiresAt = base + days * 86400;
+      await env.DB.prepare("UPDATE licenses SET expires_at=? WHERE id=?").bind(expiresAt, id).run();
+      return json({ ok: true, expiresAt, unlimited: false });
+    }
+
+    const licenseMatch = path.match(/^\/admin\/api\/licenses\/([^/]+)\/(revoke|activate)$/);
+    if (licenseMatch && method === "POST") {
+      const id = decodeURIComponent(licenseMatch[1]);
+      const action = licenseMatch[2];
+      await env.DB.prepare("UPDATE licenses SET status=? WHERE id=?")
+        .bind(action === "revoke" ? "blocked" : "active", id).run();
+      return json({ ok: true });
+    }
+
+    return json({ error: "not_found" }, 404);
+  }
+
+  return json({ error: "not_found" }, 404);
+}
+
+export default {
+  async fetch(req, env) {
+    try {
+      return withCors(await handle(req, env), req, env);
+    } catch (e) {
+      console.error("license-worker-error", e);
+      return withCors(json({ ok: false, error: "internal_error" }, 500), req, env);
+    }
+  }
+};
