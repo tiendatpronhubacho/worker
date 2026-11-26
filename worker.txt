@@ -994,6 +994,13 @@ async function adminUploadPatch(req, env) {
   if (!["3105", "3106"].includes(target)) return json({ error: "invalid_target" }, 400);
   if (!/\.(3105|3106)$/i.test(filename)) return json({ error: "filename_must_end_3105_or_3106" }, 400);
 
+  // Exact patch name is the identity. Re-uploading the same name updates the
+  // existing D1 row and preserves its ID, so installed app caches map to the
+  // replacement instead of creating a second patch.
+  const existing = await env.DB.prepare(
+    "SELECT * FROM patches WHERE name=? ORDER BY created_at DESC LIMIT 1"
+  ).bind(name).first();
+
   const declared = Number(req.headers.get("content-length") || 0);
   if (declared && declared > MAX_PATCH_BYTES) {
     return json({ error: "file_too_large_95mb", limit: MAX_PATCH_BYTES }, 413);
@@ -1009,11 +1016,6 @@ async function adminUploadPatch(req, env) {
   const digest = await sha256(bytes);
   const tag = `patch-${target}-${version.replace(/[^A-Za-z0-9_.-]/g, "_")}-${Date.now()}`;
 
-  // FIX #5 (Trung bình): if asset upload fails after the release is created,
-  // delete the now-orphan release before returning the error.
-  //
-  // FIX C (Trung bình): if the DB insert fails after GitHub upload succeeds,
-  // delete the asset and the release so GitHub doesn't keep orphaned files.
   let release, asset;
   try {
     release = await ghCreateRelease(env, tag, `Patch ${target} v${version}`, notes || name);
@@ -1024,29 +1026,55 @@ async function adminUploadPatch(req, env) {
       throw e;
     }
   } catch (e) {
-  console.error("PATCH_UPLOAD_GITHUB_ERROR", e?.stack || String(e));
-
-  return json({
-    ok: false,
-    error: "github_upload_failed",
-    detail: String(e?.message || e)
-  }, 502);
-}
-
-  const id = uuid();
-  try {
-    await env.DB.prepare(
-      "INSERT INTO patches(id,name,version,channel,target,release_tag,asset_id,asset_name,size_bytes,sha256,notes,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,1,?)"
-    ).bind(id, name, version, channel, target, tag, asset.id, asset.name, bytes.byteLength, digest, notes, now()).run();
-  } catch (e) {
-    // Roll back GitHub artifacts since they no longer have a DB row.
-    await ghDeleteAsset(env, asset.id).catch(() => {});
-    await ghDeleteRelease(env, release.id).catch(() => {});
-    console.error("patch-db-insert-failed", String(e));
-    return json({ error: "db_insert_failed", detail: String(e) }, 500);
+    console.error("PATCH_UPLOAD_GITHUB_ERROR", e?.stack || String(e));
+    return json({
+      ok: false,
+      error: "github_upload_failed",
+      detail: String(e?.message || e)
+    }, 502);
   }
 
-  return json({ ok: true, id, sha256: digest, size: bytes.byteLength, tag });
+  const id = existing?.id || uuid();
+  try {
+    if (existing) {
+      await env.DB.prepare(
+        "UPDATE patches SET name=?,version=?,channel=?,target=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,active=1,created_at=? WHERE id=?"
+      ).bind(
+        name, version, channel, target, tag, asset.id, asset.name,
+        bytes.byteLength, digest, notes, now(), id
+      ).run();
+    } else {
+      await env.DB.prepare(
+        "INSERT INTO patches(id,name,version,channel,target,release_tag,asset_id,asset_name,size_bytes,sha256,notes,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,1,?)"
+      ).bind(
+        id, name, version, channel, target, tag, asset.id, asset.name,
+        bytes.byteLength, digest, notes, now()
+      ).run();
+    }
+  } catch (e) {
+    // Roll back the new GitHub release if D1 could not commit the replacement.
+    await ghDeleteRelease(env, release.id).catch(() => {});
+    console.error("patch-db-upsert-failed", String(e));
+    return json({ error: "db_upsert_failed", detail: String(e) }, 500);
+  }
+
+  // The database now points at the new asset. Remove the old asset only after
+  // the replacement is committed, and keep the stable patch ID unchanged.
+  if (existing?.asset_id && Number(existing.asset_id) !== Number(asset.id)) {
+    await ghDeleteAsset(env, existing.asset_id).catch(e => {
+      console.error("old-patch-asset-cleanup-failed", String(e));
+    });
+  }
+
+  return json({
+    ok: true,
+    id,
+    name,
+    replaced: Boolean(existing),
+    sha256: digest,
+    size: bytes.byteLength,
+    tag
+  });
 }
 
 async function adminTogglePatch(req, env, patchId) {
