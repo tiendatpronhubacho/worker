@@ -59,6 +59,7 @@ async function extractIPAInfoPlist(ipaBytes) {
     cursor = nameStart + nameLength + extraLength + commentLength;
   }
   if (!match) throw new Error("ipa_app_info_plist_not_found");
+  if (match.uncompressedSize > 4 * 1024 * 1024) throw new Error("ipa_info_plist_too_large");
   if (match.localOffset + 30 > ipaBytes.byteLength || view.getUint32(match.localOffset, true) !== 0x04034b50) throw new Error("ipa_zip_local_header_invalid");
   const localNameLength = view.getUint16(match.localOffset + 26, true);
   const localExtraLength = view.getUint16(match.localOffset + 28, true);
@@ -544,11 +545,13 @@ function serverUnavailable(mode, message) {
 
 async function issueChallenge(req, env) {
   const b = await body(req);
-  if (!b || !validDeviceId(b.deviceId) || !validBuildHash(b.buildHash) ||
+  if (!b || !validDeviceId(b.deviceId) ||
       !["register", "verify", "patch_download", "patch_apply"].includes(b.action)) {
     return json({ ok: false, error: "invalid_request" }, 400);
   }
-  if (!(await isOfficialBuild(env, b.buildHash))) return json({ ok: false, error: "official_ipa_required" }, 403);
+  if (!validBuildHash(b.buildHash) || !(await isOfficialBuild(env, b.buildHash))) {
+    return json({ ok: false, error: "official_ipa_required" }, 403);
+  }
   const t = now();
   let recent;
   try {
