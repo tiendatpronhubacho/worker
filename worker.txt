@@ -11,10 +11,11 @@ const uuid = () => crypto.randomUUID();
 const encoder = new TextEncoder();
 
 const MAX_PATCH_BYTES = 95 * 1024 * 1024;
+const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -22,9 +23,62 @@ async function sha256(value) {
   return [...new Uint8Array(digest)]
     .map(x => x.toString(16).padStart(2, "0"))
     .join("");
+
+}
+
+// Extracts raw Info.plist bytes from the IPA ZIP. Info.plist remains stable
+// when an IPA is re-signed, unlike the Mach-O code-signature region.
+async function extractIPAInfoPlist(ipaBytes) {
+  const view = new DataView(ipaBytes.buffer, ipaBytes.byteOffset, ipaBytes.byteLength);
+  const minEOCD = Math.max(0, ipaBytes.byteLength - 65557);
+  let eocd = -1;
+  for (let i = ipaBytes.byteLength - 22; i >= minEOCD; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("ipa_zip_eocd_not_found");
+  const entries = view.getUint16(eocd + 10, true);
+  const centralOffset = view.getUint32(eocd + 16, true);
+  const decoder = new TextDecoder();
+  let cursor = centralOffset;
+  let match = null;
+  for (let i = 0; i < entries; i++) {
+    if (cursor + 46 > ipaBytes.byteLength || view.getUint32(cursor, true) !== 0x02014b50) throw new Error("ipa_zip_central_directory_invalid");
+    const method = view.getUint16(cursor + 10, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const uncompressedSize = view.getUint32(cursor + 24, true);
+    const nameLength = view.getUint16(cursor + 28, true);
+    const extraLength = view.getUint16(cursor + 30, true);
+    const commentLength = view.getUint16(cursor + 32, true);
+    const localOffset = view.getUint32(cursor + 42, true);
+    const nameStart = cursor + 46;
+    const name = decoder.decode(ipaBytes.subarray(nameStart, nameStart + nameLength));
+    if (/^Payload\/[^/]+\.app\/Info\.plist$/.test(name)) {
+      match = { name, method, compressedSize, uncompressedSize, localOffset };
+      break;
+    }
+    cursor = nameStart + nameLength + extraLength + commentLength;
+  }
+  if (!match) throw new Error("ipa_app_info_plist_not_found");
+  if (match.localOffset + 30 > ipaBytes.byteLength || view.getUint32(match.localOffset, true) !== 0x04034b50) throw new Error("ipa_zip_local_header_invalid");
+  const localNameLength = view.getUint16(match.localOffset + 26, true);
+  const localExtraLength = view.getUint16(match.localOffset + 28, true);
+  const dataStart = match.localOffset + 30 + localNameLength + localExtraLength;
+  const dataEnd = dataStart + match.compressedSize;
+  if (dataEnd > ipaBytes.byteLength) throw new Error("ipa_zip_entry_truncated");
+  const compressed = ipaBytes.subarray(dataStart, dataEnd);
+  let plistBytes;
+  if (match.method === 0) plistBytes = compressed;
+  else if (match.method === 8) {
+    if (typeof DecompressionStream !== "function") throw new Error("ipa_deflate_unsupported");
+    const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    plistBytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  } else throw new Error("ipa_info_plist_compression_unsupported");
+  if (plistBytes.byteLength !== match.uncompressedSize || plistBytes.byteLength < 8) throw new Error("ipa_info_plist_size_invalid");
+  return { path: match.name, bytes: plistBytes };
 }
 
 // ---------- License key encryption at rest (versioned) ----------
+
 //
 // FIX #1 (Cao): derive AES key from LICENSE_ENCRYPTION_KEY (v2) instead of ADMIN_TOKEN.
 // Legacy ciphertext (unprefixed or "v1:") remains decryptable with ADMIN_TOKEN
@@ -133,7 +187,19 @@ function validLicenseKey(v) {
   return typeof v === "string" && v.length >= 12 && v.length <= 160;
 }
 
+
+function validBuildHash(v) {
+  return typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+}
+
+async function isOfficialBuild(env, hash) {
+  if (!validBuildHash(hash)) return false;
+  const row = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE info_plist_sha256=? AND active=1 ORDER BY created_at DESC LIMIT 1").bind(hash).first();
+  return !!row;
+}
+
 function cors(req, env) {
+
   const origin = req.headers.get("Origin") || "";
   const requestOrigin = new URL(req.url).origin;
   const allowed = env.ALLOWED_ORIGIN || requestOrigin;
@@ -366,7 +432,14 @@ async function ensurePatchSchema(env) {
   ).run();
 }
 
+
+async function ensureOfficialIPASchema(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS official_ipa_builds (id TEXT PRIMARY KEY, file_name TEXT NOT NULL, info_plist_path TEXT NOT NULL, info_plist_sha256 TEXT NOT NULL, info_plist_size INTEGER NOT NULL, ipa_size INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_official_ipa_active ON official_ipa_builds(active, created_at)").run();
+}
+
 async function ensureAllSchemas(env) {
+
   try {
     await ensureLicensesSchema(env);
     await ensureLicenseMetadata(env);
@@ -374,6 +447,7 @@ async function ensureAllSchemas(env) {
     await ensureChallengesSchema(env);
     await ensureServerSettings(env);
     await ensurePatchSchema(env);
+    await ensureOfficialIPASchema(env);
   } catch (e) {
     console.error("schema-bootstrap-failed", String(e));
     throw e;
@@ -470,10 +544,11 @@ function serverUnavailable(mode, message) {
 
 async function issueChallenge(req, env) {
   const b = await body(req);
-  if (!b || !validDeviceId(b.deviceId) ||
+  if (!b || !validDeviceId(b.deviceId) || !validBuildHash(b.buildHash) ||
       !["register", "verify", "patch_download", "patch_apply"].includes(b.action)) {
     return json({ ok: false, error: "invalid_request" }, 400);
   }
+  if (!(await isOfficialBuild(env, b.buildHash))) return json({ ok: false, error: "official_ipa_required" }, 403);
   const t = now();
   let recent;
   try {
@@ -507,6 +582,7 @@ async function issueChallenge(req, env) {
 }
 
 async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
+  if (!validBuildHash(b.buildHash) || !(await isOfficialBuild(env, b.buildHash))) return "official_ipa_required";
   if (typeof b.challenge !== "string" || !b.challenge ||
       typeof b.signature !== "string" || !b.signature) return "missing_challenge_or_signature";
   if (typeof publicKeyB64 !== "string" || !publicKeyB64) return "missing_public_key";
@@ -534,7 +610,7 @@ async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
   if (row.consumed_at !== null && row.consumed_at !== undefined) return "challenge_already_used";
   if (Number(row.expires_at) < now()) return "challenge_expired";
 
-  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}`;
+  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}\n${b.buildHash}`;
   let verified = false;
   try {
     const key = await crypto.subtle.importKey("raw", keyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
