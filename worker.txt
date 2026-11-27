@@ -2134,6 +2134,13 @@ async function handle(req, env) {
     });
   }
 
+  if (path === "/v2/theme" && method === "GET") {
+    const row = await env.DB.prepare("SELECT setting_value FROM server_settings WHERE setting_key='theme_published'").first();
+    let theme = null;
+    try { theme = row?.setting_value ? JSON.parse(row.setting_value) : null; } catch {}
+    return json({ok:true,version:Number(theme?.version || 0),theme:theme?.config || null});
+  }
+
   if (path === "/v2/status" && method === "GET") {
     const state = await getServerMode(env);
     return json({
@@ -2176,6 +2183,45 @@ async function handle(req, env) {
   if (path.startsWith("/admin/api/")) {
     if (!(await admin(req, env))) return json({ error: "unauthorized" }, 401);
 
+    if (path === "/admin/api/theme" && method === "GET") {
+      const rows = await env.DB.prepare("SELECT setting_key,setting_value FROM server_settings WHERE setting_key IN ('theme_draft','theme_published')").all();
+      const values = Object.fromEntries((rows.results || []).map(x => [x.setting_key,x.setting_value]));
+      const parse = value => { try { return value ? JSON.parse(value) : null; } catch { return null; } };
+      const draft = parse(values.theme_draft);
+      const published = parse(values.theme_published);
+      return json({ok:true,draft:draft?.config || null,published:published?.config || null,publishedVersion:Number(published?.version || 0),hasDraft:!!draft});
+    }
+    if (path === "/admin/api/theme" && method === "POST") {
+      const b = await body(req);
+      const action = String(b?.action || "");
+      const t = b?.theme;
+      if (!["draft","publish"].includes(action) || !t || typeof t !== "object") return json({error:"invalid_theme_payload"},400);
+      const clean = {
+        title:String(t.title || "TIENDAT").slice(0,40),
+        subtitle:String(t.subtitle || "").slice(0,80),
+        backgroundURL:String(t.backgroundURL || "").slice(0,2048),
+        accent:/^#[0-9a-f]{6}$/i.test(String(t.accent || "")) ? String(t.accent) : "#ffffff",
+        overlay:Math.max(0,Math.min(0.9,Number(t.overlay)||0)),
+        cardOpacity:Math.max(0.05,Math.min(0.5,Number(t.cardOpacity)||0.1)),
+        tabHome:String(t.tabHome || "Trang chủ").slice(0,20),
+        tabFeatures:String(t.tabFeatures || "Tính năng").slice(0,20),
+        tabSettings:String(t.tabSettings || "Cài đặt").slice(0,20),
+        order:Array.isArray(t.order) ? t.order.filter(x => ["status","launch","clean","footer"].includes(x)).slice(0,4) : ["status","launch","clean","footer"]
+      };
+      if (clean.backgroundURL && !clean.backgroundURL.toLowerCase().startsWith("https://")) return json({error:"background_must_be_https"},400);
+      const stamp = now();
+      if (action === "draft") {
+        await env.DB.prepare("INSERT INTO server_settings(setting_key,setting_value,updated_at) VALUES('theme_draft',?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(JSON.stringify({config:clean,updatedAt:stamp}),stamp).run();
+        return json({ok:true,saved:"draft"});
+      }
+      const previous = await env.DB.prepare("SELECT setting_value FROM server_settings WHERE setting_key='theme_published'").first();
+      let oldVersion = 0;
+      try { oldVersion = Number(JSON.parse(previous?.setting_value || "{}").version || 0); } catch {}
+      const version = oldVersion + 1;
+      await env.DB.prepare("INSERT INTO server_settings(setting_key,setting_value,updated_at) VALUES('theme_published',?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(JSON.stringify({version,config:clean,publishedAt:stamp}),stamp).run();
+      await env.DB.prepare("INSERT INTO server_settings(setting_key,setting_value,updated_at) VALUES('theme_draft',?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(JSON.stringify({config:clean,updatedAt:stamp}),stamp).run();
+      return json({ok:true,publishedVersion:version});
+    }
     if (path === "/admin/api/server-mode" && method === "GET") return json(await getServerMode(env));
     if (path === "/admin/api/server-mode" && method === "POST") {
       const b = await body(req);
