@@ -1525,6 +1525,18 @@ button:disabled{opacity:.5;cursor:not-allowed}
 </div>
 </main>
 
+<div id="admin-js-diagnostic" class="small" style="margin:8px 0;padding:8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px">Admin build 2026-11-27 · Đang kiểm tra JavaScript...</div>
+<script>
+(function(){
+  var box=document.getElementById('admin-js-diagnostic');
+  window.addEventListener('error',function(e){
+    if(box)box.textContent='LỖI JAVASCRIPT: '+(e.message||'Không rõ')+' · dòng '+(e.lineno||'?');
+  });
+  window.addEventListener('unhandledrejection',function(e){
+    if(box)box.textContent='LỖI TÁC VỤ: '+String(e.reason&&e.reason.message||e.reason||'Không rõ');
+  });
+})();
+</script>
 <script>
 let token=sessionStorage.getItem('ipa_admin_token')||'';
 let allDevices=[];
