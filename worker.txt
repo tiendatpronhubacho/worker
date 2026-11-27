@@ -968,16 +968,28 @@ async function adminUploadOfficialIPA(req, env) {
   const url = new URL(req.url);
   const fileName = (url.searchParams.get("filename") || "official.ipa").trim().slice(0, 180);
   if (!/\.ipa$/i.test(fileName)) return json({ error: "file_must_be_ipa" }, 400);
+  const metadataOnly = req.headers.get("X-IPA-Metadata") === "1";
   const declared = Number(req.headers.get("content-length") || 0);
-  if (declared && declared > MAX_OFFICIAL_IPA_BYTES) return json({ error: "file_too_large_95mb", limit: MAX_OFFICIAL_IPA_BYTES }, 413);
+  const maxBody = metadataOnly ? 4 * 1024 * 1024 : MAX_OFFICIAL_IPA_BYTES;
+  if (declared && declared > maxBody) return json({ error: metadataOnly ? "info_plist_too_large" : "file_too_large_95mb", limit: maxBody }, 413);
   const bytes = new Uint8Array(await req.arrayBuffer());
   if (!bytes.byteLength) return json({ error: "empty_file" }, 400);
-  if (bytes.byteLength > MAX_OFFICIAL_IPA_BYTES) return json({ error: "file_too_large_95mb", limit: MAX_OFFICIAL_IPA_BYTES }, 413);
+  if (bytes.byteLength > maxBody) return json({ error: metadataOnly ? "info_plist_too_large" : "file_too_large_95mb", limit: maxBody }, 413);
   let info;
-  try { info = await extractIPAInfoPlist(bytes); }
-  catch (e) {
+  try {
+    if (metadataOnly) {
+      const infoPath = req.headers.get("X-IPA-Info-Path") || "client-extracted/Info.plist";
+      info = { path: /^Payload\\/[^/]+\\.app\\/Info\\.plist$/.test(infoPath) ? infoPath : "client-extracted/Info.plist", bytes };
+    } else {
+      info = await extractIPAInfoPlist(bytes);
+    }
+  } catch (e) {
     console.error("official-ipa-parse-failed", String(e?.message || e));
     return json({ error: "ipa_parse_failed", detail: String(e?.message || e) }, 422);
+  }
+  const originalIPASize = metadataOnly ? Number(req.headers.get("X-IPA-Original-Size") || 0) : bytes.byteLength;
+  if (!Number.isSafeInteger(originalIPASize) || originalIPASize < 1 || originalIPASize > MAX_OFFICIAL_IPA_BYTES) {
+    return json({ error: "invalid_original_ipa_size" }, 400);
   }
   const digest = await sha256(info.bytes);
   // The build ID is stored as a prefixed ASCII value so it survives both XML
@@ -991,13 +1003,13 @@ async function adminUploadOfficialIPA(req, env) {
   if (existing) {
     await env.DB.prepare(
       "UPDATE official_ipa_builds SET file_name=?,info_plist_path=?,info_plist_sha256=?,build_id_sha256=COALESCE(?,build_id_sha256),info_plist_size=?,ipa_size=?,created_at=? WHERE id=?"
-    ).bind(fileName, info.path, digest, buildIdHash, info.bytes.byteLength, bytes.byteLength, now(), existing.id).run();
-    return json({ ok: true, id: existing.id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, buildIdSHA256: buildIdHash, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength, alreadyApproved: true });
+    ).bind(fileName, info.path, digest, buildIdHash, info.bytes.byteLength, originalIPASize, now(), existing.id).run();
+    return json({ ok: true, id: existing.id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, buildIdSHA256: buildIdHash, infoPlistSize: info.bytes.byteLength, ipaSize: originalIPASize, alreadyApproved: true });
   }
   const id = uuid();
   await env.DB.prepare("INSERT INTO official_ipa_builds(id,file_name,info_plist_path,info_plist_sha256,build_id_sha256,info_plist_size,ipa_size,active,created_at) VALUES(?,?,?,?,?,?,?,1,?)")
-    .bind(id, fileName, info.path, digest, buildIdHash, info.bytes.byteLength, bytes.byteLength, now()).run();
-  return json({ ok: true, id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, buildIdSHA256: buildIdHash, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength });
+    .bind(id, fileName, info.path, digest, buildIdHash, info.bytes.byteLength, originalIPASize, now()).run();
+  return json({ ok: true, id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, buildIdSHA256: buildIdHash, infoPlistSize: info.bytes.byteLength, ipaSize: originalIPASize });
 }
 
 async function adminDisableOfficialIPA(env) {
@@ -1856,6 +1868,49 @@ async function loadOfficialIPA(){
     }
   }catch(e){document.getElementById('officialIPAList').textContent='Lỗi: '+e.message;}
 }
+async function extractIPAInfoPlistInBrowser(file){
+  const tailStart=Math.max(0,file.size-65557);
+  const tail=new Uint8Array(await file.slice(tailStart).arrayBuffer());
+  const tv=new DataView(tail.buffer,tail.byteOffset,tail.byteLength);
+  let eocd=-1;
+  for(let i=tail.length-22;i>=0;i--){if(tv.getUint32(i,true)===0x06054b50){eocd=i;break;}}
+  if(eocd<0)throw Error('Không tìm thấy ZIP directory trong IPA.');
+  const entries=tv.getUint16(eocd+10,true);
+  const centralSize=tv.getUint32(eocd+12,true);
+  const centralOffset=tv.getUint32(eocd+16,true);
+  if(entries===0xffff||centralOffset===0xffffffff||centralSize===0xffffffff)throw Error('IPA ZIP64 chưa được hỗ trợ.');
+  const central=new Uint8Array(await file.slice(centralOffset,centralOffset+centralSize).arrayBuffer());
+  const cv=new DataView(central.buffer,central.byteOffset,central.byteLength);
+  const decoder=new TextDecoder();
+  let cursor=0,found=null;
+  for(let n=0;n<entries;n++){
+    if(cursor+46>central.length||cv.getUint32(cursor,true)!==0x02014b50)throw Error('ZIP directory không hợp lệ.');
+    const method=cv.getUint16(cursor+10,true),compressedSize=cv.getUint32(cursor+20,true);
+    const uncompressedSize=cv.getUint32(cursor+24,true),nameLen=cv.getUint16(cursor+28,true);
+    const extraLen=cv.getUint16(cursor+30,true),commentLen=cv.getUint16(cursor+32,true);
+    const localOffset=cv.getUint32(cursor+42,true);
+    const name=decoder.decode(central.subarray(cursor+46,cursor+46+nameLen));
+    if(/^Payload\\/[^/]+\\.app\\/Info\\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
+    cursor+=46+nameLen+extraLen+commentLen;
+  }
+  if(!found)throw Error('Không tìm thấy Info.plist trong IPA.');
+  if(found.uncompressedSize<8||found.uncompressedSize>4*1024*1024)throw Error('Kích thước Info.plist không hợp lệ.');
+  const local=new Uint8Array(await file.slice(found.localOffset,found.localOffset+30).arrayBuffer());
+  const lv=new DataView(local.buffer,local.byteOffset,local.byteLength);
+  if(local.length<30||lv.getUint32(0,true)!==0x04034b50)throw Error('ZIP local header không hợp lệ.');
+  const dataStart=found.localOffset+30+lv.getUint16(26,true)+lv.getUint16(28,true);
+  const compressed=new Uint8Array(await file.slice(dataStart,dataStart+found.compressedSize).arrayBuffer());
+  let result;
+  if(found.method===0)result=compressed;
+  else if(found.method===8){
+    if(typeof DecompressionStream!=='function')throw Error('Trình duyệt không hỗ trợ giải nén ZIP nhanh.');
+    const stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    result=new Uint8Array(await new Response(stream).arrayBuffer());
+  }else throw Error('Kiểu nén Info.plist không hỗ trợ.');
+  if(result.length!==found.uncompressedSize)throw Error('Info.plist giải nén không khớp kích thước.');
+  return {bytes:result,path:found.name};
+}
+
 async function uploadOfficialIPA(){
   const f=document.getElementById('officialIPAFile').files[0];
   const status=document.getElementById('officialIPAStatus');
@@ -1863,13 +1918,29 @@ async function uploadOfficialIPA(){
   if(!/\.ipa$/i.test(f.name)){alert('File phải có đuôi .ipa.');return;}
   if(f.size>95*1024*1024){alert('IPA vượt giới hạn 95 MB của Workers.');return;}
   if(!confirm('Duyệt IPA này? Các IPA đã duyệt trước đó vẫn được giữ trong danh sách.'))return;
-  status.textContent='Đang đọc IPA và kiểm tra Info.plist...';
+  status.textContent='Đang trích xuất Info.plist trực tiếp trên thiết bị...';
   try{
+    const info=await extractIPAInfoPlistInBrowser(f);
+    status.textContent='Đã trích xuất '+bytes(info.bytes.length)+'. Đang gửi dữ liệu xác thực lên máy chủ...';
     const q=new URLSearchParams({filename:f.name});
-    const j=await api('/admin/api/official-ipa/upload?'+q.toString(),'POST',undefined,await f.arrayBuffer());
-    status.textContent='Đã duyệt IPA. SHA-256 Info.plist: '+j.infoPlistSHA256;
+    const response=await fetch('/admin/api/official-ipa/upload?'+q.toString(),{
+      method:'POST',cache:'no-store',
+      headers:{
+        'Authorization':'Bearer '+token,
+        'Content-Type':'application/octet-stream',
+        'X-IPA-Metadata':'1',
+        'X-IPA-Original-Size':String(f.size),
+        'X-IPA-Info-Path':info.path
+      },
+      body:info.bytes
+    });
+    const j=await response.json().catch(()=>({error:'invalid_response'}));
+    if(!response.ok)throw Error((j.error||'HTTP '+response.status)+(j.detail?' | '+j.detail:''));
+    status.textContent='Đã duyệt nhanh IPA ('+bytes(f.size)+' → gửi '+bytes(info.bytes.length)+'). SHA-256 Info.plist: '+j.infoPlistSHA256;
     await loadOfficialIPA();
-  }catch(e){status.textContent='Lỗi duyệt IPA: '+e.message;}
+  }catch(e){
+    status.textContent='Không thể duyệt IPA nhanh: '+e.message+' — chưa thay đổi dữ liệu duyệt.';
+  }
 }
 async function disableOfficialIPA(){
   if(!confirm('Tắt toàn bộ whitelist IPA? Mọi phiên bản app sẽ bị từ chối xác thực và tải Patch.'))return;
