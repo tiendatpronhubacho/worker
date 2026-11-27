@@ -1185,6 +1185,14 @@ async function adminUploadPatch(req, env) {
     return json({ error: "db_upsert_failed", detail: String(e) }, 500);
   }
 
+  // Keep every IPA association while adding the selected IPA for this upload.
+  if (existing?.official_ipa_id) {
+    await env.DB.prepare("INSERT OR IGNORE INTO patch_ipa_targets(patch_id,official_ipa_id,created_at) VALUES(?,?,?)")
+      .bind(id, existing.official_ipa_id, now()).run();
+  }
+  await env.DB.prepare("INSERT OR IGNORE INTO patch_ipa_targets(patch_id,official_ipa_id,created_at) VALUES(?,?,?)")
+    .bind(id, officialIPAId, now()).run();
+
   // The database now points at the new asset. Remove the old asset only after
   // the replacement is committed, and keep the stable patch ID unchanged.
   if (existing?.asset_id && Number(existing.asset_id) !== Number(asset.id)) {
