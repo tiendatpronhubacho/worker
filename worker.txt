@@ -1424,6 +1424,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .tab-panel.active{display:block}
 .tab-panel>section{margin-top:12px}
 @media(max-width:650px){body{padding:10px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:13px}.item-head{display:block}}
+.theme-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.theme-grid section{margin:0 0 12px}.theme-grid label{display:block;margin:10px 0}.theme-grid label input{display:block;width:100%}.phone-frame{width:280px;max-width:100%;margin:10px auto;padding:8px;border-radius:32px;background:#111827}.phone-screen{height:520px;border-radius:25px;padding:25px 15px;color:white;background:linear-gradient(#18202c,#050505);overflow:hidden}.theme-preview-wrap{grid-column:1/-1}@media(max-width:700px){.theme-grid{grid-template-columns:1fr}.theme-preview-wrap{grid-column:auto}}
 </style>
 </head>
 <body>
@@ -1444,6 +1445,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <button class="tab-btn" id="tabBtn-keys" onclick="showTab('keys')">🔑 License Key</button>
   <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')">📦 Upload Patch</button>
   <button class="tab-btn" id="tabBtn-ipa" onclick="showTab('ipa')">🛡️ IPA chính thức</button>
+<button class="tab-btn" id="tabBtn-theme" onclick="showTab('theme')">🎨 Quản lý giao diện</button>
 </nav>
 
 <div id="tab-system" class="tab-panel active">
@@ -1545,6 +1547,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 
 </div>
 
+<div id="tab-theme" class="tab-panel"><section><h2>Trình thiết kế giao diện App</h2><p class="small">Kéo thả bố cục, chỉnh thông số và xem trước trước khi xuất bản.</p><div class="row"><button onclick="setThemeEditorMode('design')">Kéo thả</button><button class="secondary" onclick="setThemeEditorMode('style')">Tùy chỉnh</button></div></section><div class="theme-grid"><section id="themeDesignPanel"><h3>Thành phần – kéo để sắp xếp</h3><div id="themeComponents"></div></section><section id="themeStylePanel"><h3>Thông số</h3><label>Tiêu đề<input id="themeTitle" oninput="previewTheme()"></label><label>Mô tả<input id="themeSubtitle" oninput="previewTheme()"></label><label>Ảnh nền HTTPS<input id="themeBackground" oninput="previewTheme()"></label><label>Màu chủ đạo<input id="themeAccent" type="color" oninput="previewTheme()"></label><label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label></section><section class="theme-preview-wrap"><h3>Xem trước iPhone</h3><div class="phone-frame"><div id="themePreview" class="phone-screen"><h2 id="previewTitle">TIENDAT</h2><p id="previewSubtitle">PATCH CONTROL CENTER</p><div id="previewCards">DEVICE STATUS<br><br>LAUNCH GAME<br><br>Clean Cache &amp; Temp</div><footer id="previewTabs">Trang chủ　 Tính năng　 Cài đặt</footer></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span></section></div>
 <div id="tab-ipa" class="tab-panel">
 <section>
   <div class="row spread"><h2>IPA chính thức</h2>
@@ -1592,7 +1595,7 @@ let searchTimer=null;
 document.getElementById('token').value=token;
 
 function showTab(name){
-  const allowed=['system','keys','patch','ipa'];
+  const allowed=['system','keys','patch','ipa','theme'];
   if(!allowed.includes(name))name='system';
   for(const tab of allowed){
     document.getElementById('tab-'+tab).classList.toggle('active',tab===name);
