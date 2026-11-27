@@ -1858,7 +1858,7 @@ async function licenseAction(id,act){
   catch(e){alert(e.message);}
 }
 async function logoutAllLicenseDevices(id,count){
-  const warning='Bạn sắp đăng xuất '+count+' thiết bị khỏi License này.\n\nToàn bộ liên kết thiết bị sẽ bị xóa. Key và hạn sử dụng vẫn được giữ nguyên. Người còn biết key có thể đăng ký lại.\n\nBạn có chắc chắn muốn tiếp tục?';
+  const warning='Bạn sắp đăng xuất '+count+' thiết bị khỏi License này.\\n\\nToàn bộ liên kết thiết bị sẽ bị xóa. Key và hạn sử dụng vẫn được giữ nguyên. Người còn biết key có thể đăng ký lại.\\n\\nBạn có chắc chắn muốn tiếp tục?';
   if(!confirm(warning))return;
   if(!confirm('XÁC NHẬN LẦN CUỐI: Gỡ liên kết TẤT CẢ thiết bị của riêng License này?'))return;
   try{
@@ -1973,7 +1973,7 @@ async function extractIPAInfoPlistInBrowser(file){
     const extraLen=cv.getUint16(cursor+30,true),commentLen=cv.getUint16(cursor+32,true);
     const localOffset=cv.getUint32(cursor+42,true);
     const name=decoder.decode(central.subarray(cursor+46,cursor+46+nameLen));
-    if(/^Payload\/[^/]+\\.app\/Info\\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
+    if(/^Payload\\/[^/]+\\.app\\/Info\\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
     cursor+=46+nameLen+extraLen+commentLen;
   }
   if(!found)throw Error('Không tìm thấy Info.plist trong IPA.');
