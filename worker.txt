@@ -975,6 +975,15 @@ async function adminUploadOfficialIPA(req, env) {
     return json({ error: "ipa_parse_failed", detail: String(e?.message || e) }, 422);
   }
   const digest = await sha256(info.bytes);
+  const existing = await env.DB.prepare(
+    "SELECT id FROM official_ipa_builds WHERE info_plist_sha256=? AND active=1 ORDER BY created_at DESC LIMIT 1"
+  ).bind(digest).first();
+  if (existing) {
+    await env.DB.prepare(
+      "UPDATE official_ipa_builds SET file_name=?,info_plist_path=?,info_plist_size=?,ipa_size=?,created_at=? WHERE id=?"
+    ).bind(fileName, info.path, info.bytes.byteLength, bytes.byteLength, now(), existing.id).run();
+    return json({ ok: true, id: existing.id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength, alreadyApproved: true });
+  }
   const id = uuid();
   await env.DB.prepare("INSERT INTO official_ipa_builds(id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at) VALUES(?,?,?,?,?,?,1,?)")
     .bind(id, fileName, info.path, digest, info.bytes.byteLength, bytes.byteLength, now()).run();
