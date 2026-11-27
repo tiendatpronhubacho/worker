@@ -2373,7 +2373,7 @@ async function handle(req, env) {
     if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
     if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
 
-    const patchAssign = path.match(/^\\/admin\\/api\\/patches\\/([^/]+)\\/assign$/);
+    const patchAssign = path.match(/^\/admin\/api\/patches\/([^/]+)\/assign$/);
     if (patchAssign && method === "POST") return adminAssignPatchToIPA(req, env, decodeURIComponent(patchAssign[1]));
 
     const patchToggle = path.match(/^\/admin\/api\/patches\/([^/]+)\/toggle$/);
