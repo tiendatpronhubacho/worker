@@ -1849,7 +1849,8 @@ async function loadOfficialIPA(){
       const div=document.createElement('div');div.className='item';
       div.innerHTML='<div class="item-title">'+esc(p.file_name)+' <span class="pill active">ĐÃ DUYỆT</span></div>'+
         '<p class="small">Info.plist: '+esc(p.info_plist_path)+'</p>'+
-        '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+\n        (p.build_id_sha256?'<p class="small">SHA-256 OfficialBuildID: <code>'+esc(p.build_id_sha256)+'</code></p>':'')+
+        '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+
+        (p.build_id_sha256?'<p class="small">SHA-256 OfficialBuildID: <code>'+esc(p.build_id_sha256)+'</code></p>':'')+
         '<p class="small">IPA: '+esc(bytes(p.ipa_size))+' · Info.plist: '+esc(bytes(p.info_plist_size))+' · '+esc(date(p.created_at))+'</p>';
       el.append(div);
     }
