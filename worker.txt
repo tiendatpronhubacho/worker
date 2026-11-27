@@ -1868,7 +1868,7 @@ async function loadOfficialIPA(){
     }
   }catch(e){document.getElementById('officialIPAList').textContent='Lỗi: '+e.message;}
 }
-async function extractIPAInfoPlistInBrowser(file){
+async async function extractIPAInfoPlistInBrowser(file){
   const tailStart=Math.max(0,file.size-65557);
   const tail=new Uint8Array(await file.slice(tailStart).arrayBuffer());
   const tv=new DataView(tail.buffer,tail.byteOffset,tail.byteLength);
