@@ -1206,14 +1206,26 @@ async function authorizePatchApply(req, env) {
 
 // ---------- Admin: license endpoints ----------
 
-async function adminGetDevices(env) {
-  const { results } = await env.DB.prepare(`
+async function adminGetDevices(req, env) {
+  const url = new URL(req.url);
+  const search = (url.searchParams.get("search") || "").trim().slice(0, 180);
+  let query = `
     SELECT d.id AS device_id, d.status, d.app_version, d.first_seen, d.last_seen,
-           l.id AS license_id, l.label, l.status AS license_status, l.expires_at
-    FROM devices d JOIN licenses l ON l.id=d.license_id
-    ORDER BY d.last_seen DESC LIMIT 500
-  `).all();
-  return json({ devices: results });
+           d.license_id, l.label, l.status AS license_status, l.expires_at
+    FROM devices d LEFT JOIN licenses l ON l.id=d.license_id
+  `;
+  const params = [];
+  if (search) {
+    query += " WHERE lower(d.id) LIKE ? OR lower(COALESCE(l.label,'')) LIKE ? OR lower(COALESCE(d.license_id,'')) LIKE ?";
+    const like = "%" + search.toLowerCase() + "%";
+    params.push(like, like, like);
+    query += " ORDER BY CASE WHEN lower(d.id)=? THEN 0 ELSE 1 END, d.last_seen DESC LIMIT 500";
+    params.push(search.toLowerCase());
+  } else {
+    query += " ORDER BY d.last_seen DESC LIMIT 500";
+  }
+  const { results } = await env.DB.prepare(query).bind(...params).all();
+  return json({ devices: results, searched: !!search });
 }
 
 async function adminGetLicenses(req, env) {
@@ -1778,7 +1790,9 @@ async function reencryptAll(){
 }
 async function loadDevices(){
   try{
-    const j=await api('/admin/api/devices');
+    const q=(document.getElementById('deviceSearch').value||'').trim();
+    const params=new URLSearchParams();if(q)params.set('search',q);
+    const j=await api('/admin/api/devices?'+params.toString());
     allDevices=j.devices||[];
     renderDevices();
   }catch(e){document.getElementById('devices').textContent='Lỗi tải thiết bị: '+e.message;}
@@ -2146,7 +2160,7 @@ async function handle(req, env) {
       return json({ ok: true, ...await setServerMode(env, mode, b?.message) });
     }
 
-    if (path === "/admin/api/devices" && method === "GET") return adminGetDevices(env);
+    if (path === "/admin/api/devices" && method === "GET") return adminGetDevices(req, env);
 
     if (path === "/admin/api/licenses" && method === "GET") return adminGetLicenses(req, env);
     if (path === "/admin/api/licenses" && method === "POST") return adminCreateLicense(req, env);
