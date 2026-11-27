@@ -1854,7 +1854,7 @@ async function licenseAction(id,act){
   catch(e){alert(e.message);}
 }
 async function logoutAllLicenseDevices(id,count){
-  const warning='Bạn sắp đăng xuất '+count+' thiết bị khỏi License này.\\n\\nToàn bộ liên kết thiết bị sẽ bị xóa. Key và hạn sử dụng vẫn được giữ nguyên. Người còn biết key có thể đăng ký lại.\\n\\nBạn có chắc chắn muốn tiếp tục?';
+  const warning='Bạn sắp đăng xuất '+count+' thiết bị khỏi License này.\n\nToàn bộ liên kết thiết bị sẽ bị xóa. Key và hạn sử dụng vẫn được giữ nguyên. Người còn biết key có thể đăng ký lại.\n\nBạn có chắc chắn muốn tiếp tục?';
   if(!confirm(warning))return;
   if(!confirm('XÁC NHẬN LẦN CUỐI: Gỡ liên kết TẤT CẢ thiết bị của riêng License này?'))return;
   try{
@@ -2236,7 +2236,7 @@ async function handle(req, env) {
       return json({ ok: true });
     }
 
-    const logoutAllMatch = path.match(/^\\/admin\\/api\\/licenses\\/([^/]+)\\/logout-all$/);
+    const logoutAllMatch = path.match(/^\/admin\/api\/licenses\/([^/]+)\/logout-all$/);
     if (logoutAllMatch && method === "POST") {
       const id = decodeURIComponent(logoutAllMatch[1]);
       const license = await env.DB.prepare("SELECT id FROM licenses WHERE id=?").bind(id).first();
