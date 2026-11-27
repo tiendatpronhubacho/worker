@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -193,10 +193,15 @@ function validBuildHash(v) {
   return typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 }
 
+async function officialBuildForHash(env, hash) {
+  if (!validBuildHash(hash)) return null;
+  return env.DB.prepare(
+    "SELECT id,file_name,info_plist_sha256 FROM official_ipa_builds WHERE info_plist_sha256=? AND active=1 ORDER BY created_at DESC LIMIT 1"
+  ).bind(hash).first();
+}
+
 async function isOfficialBuild(env, hash) {
-  if (!validBuildHash(hash)) return false;
-  const row = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE info_plist_sha256=? AND active=1 ORDER BY created_at DESC LIMIT 1").bind(hash).first();
-  return !!row;
+  return !!(await officialBuildForHash(env, hash));
 }
 
 function cors(req, env) {
@@ -412,6 +417,10 @@ async function ensurePatchSchema(env) {
       created_at    INTEGER NOT NULL
     )
   `).run();
+  const patchColumns = await env.DB.prepare("PRAGMA table_info(patches)").all();
+  if (!(patchColumns.results || []).some(c => c.name === "official_ipa_id")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN official_ipa_id TEXT").run();
+  }
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS idx_patches_active ON patches(active, target, channel)"
   ).run();
@@ -805,9 +814,12 @@ async function listPatches(req, env) {
   const channel = url.searchParams.get("channel") || "stable";
   if (!["3105", "3106"].includes(target)) return json({ ok: false, error: "invalid_target" }, 400);
   if (!["stable", "beta", "dev"].includes(channel)) return json({ ok: false, error: "invalid_channel" }, 400);
+  const buildHash = (url.searchParams.get("buildHash") || "").toLowerCase();
+  const official = await officialBuildForHash(env, buildHash);
+  if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
   const { results } = await env.DB.prepare(
-    "SELECT id,name,version,channel,target,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? ORDER BY created_at DESC LIMIT 50"
-  ).bind(target, channel).all();
+    "SELECT id,name,version,channel,target,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (official_ipa_id IS NULL OR official_ipa_id=?) ORDER BY created_at DESC LIMIT 50"
+  ).bind(target, channel, official.id).all();
   return json({ ok: true, patches: results });
 }
 
@@ -834,6 +846,10 @@ async function authorizeDownload(req, env) {
 
   const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
   if (challengeError) return json({ ok: false, error: challengeError }, 403);
+  const official = await officialBuildForHash(env, b.buildHash);
+  if (!official || (patch.official_ipa_id && patch.official_ipa_id !== official.id)) {
+    return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
+  }
 
   const { ticket, expiresAt } = await mintDownloadTicket(env, b.deviceId, row.license_id, patch.id);
   return json({
@@ -938,8 +954,9 @@ async function downloadPatch(req, env) {
 
 
 async function adminGetOfficialIPA(env) {
-  const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 20").all();
-  return json({ officialIPA: results.find(x => Number(x.active) === 1) || null, history: results });
+  const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 50").all();
+  const approved = results.filter(x => Number(x.active) === 1);
+  return json({ officialIPA: approved[0] || null, officialIPAs: approved, history: results });
 }
 
 async function adminUploadOfficialIPA(req, env) {
@@ -959,11 +976,8 @@ async function adminUploadOfficialIPA(req, env) {
   }
   const digest = await sha256(info.bytes);
   const id = uuid();
-  await env.DB.batch([
-    env.DB.prepare("UPDATE official_ipa_builds SET active=0 WHERE active=1"),
-    env.DB.prepare("INSERT INTO official_ipa_builds(id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at) VALUES(?,?,?,?,?,?,1,?)")
-      .bind(id, fileName, info.path, digest, info.bytes.byteLength, bytes.byteLength, now())
-  ]);
+  await env.DB.prepare("INSERT INTO official_ipa_builds(id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at) VALUES(?,?,?,?,?,?,1,?)")
+    .bind(id, fileName, info.path, digest, info.bytes.byteLength, bytes.byteLength, now()).run();
   return json({ ok: true, id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength });
 }
 
@@ -975,7 +989,7 @@ async function adminDisableOfficialIPA(env) {
 async function adminListPatches(env) {
 
   const { results } = await env.DB.prepare(
-    "SELECT * FROM patches ORDER BY created_at DESC LIMIT 200"
+    "SELECT p.*,o.file_name AS official_ipa_file_name FROM patches p LEFT JOIN official_ipa_builds o ON o.id=p.official_ipa_id ORDER BY p.created_at DESC LIMIT 200"
   ).all();
   return json({ patches: results });
 }
@@ -988,8 +1002,12 @@ async function adminUploadPatch(req, env) {
   const target = (url.searchParams.get("target") || "3106").trim();
   const notes = (url.searchParams.get("notes") || "").slice(0, 500);
   const filename = (url.searchParams.get("filename") || "").trim();
+  const officialIPAId = (url.searchParams.get("officialIPAId") || "").trim();
 
   if (!name || !version) return json({ error: "name_and_version_required" }, 400);
+  if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
+  const selectedIPA = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
+  if (!selectedIPA) return json({ error: "selected_official_ipa_not_approved" }, 400);
   if (!["stable", "beta", "dev"].includes(channel)) return json({ error: "invalid_channel" }, 400);
   if (!["3105", "3106"].includes(target)) return json({ error: "invalid_target" }, 400);
   if (!/\.(3105|3106)$/i.test(filename)) return json({ error: "filename_must_end_3105_or_3106" }, 400);
@@ -1038,17 +1056,17 @@ async function adminUploadPatch(req, env) {
   try {
     if (existing) {
       await env.DB.prepare(
-        "UPDATE patches SET name=?,version=?,channel=?,target=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,active=1,created_at=? WHERE id=?"
+        "UPDATE patches SET name=?,version=?,channel=?,target=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
       ).bind(
         name, version, channel, target, tag, asset.id, asset.name,
-        bytes.byteLength, digest, notes, now(), id
+        bytes.byteLength, digest, notes, officialIPAId, now(), id
       ).run();
     } else {
       await env.DB.prepare(
-        "INSERT INTO patches(id,name,version,channel,target,release_tag,asset_id,asset_name,size_bytes,sha256,notes,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,1,?)"
+        "INSERT INTO patches(id,name,version,channel,target,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
       ).bind(
         id, name, version, channel, target, tag, asset.id, asset.name,
-        bytes.byteLength, digest, notes, now()
+        bytes.byteLength, digest, notes, officialIPAId, now()
       ).run();
     }
   } catch (e) {
@@ -1090,6 +1108,7 @@ async function adminUploadPatch(req, env) {
     ok: true,
     id,
     name,
+    officialIPAId,
     replaced: Boolean(existing),
     sha256: digest,
     size: bytes.byteLength,
@@ -1442,13 +1461,16 @@ button:disabled{opacity:.5;cursor:not-allowed}
       <option value="3106">3106</option>
       <option value="3105">3105</option>
     </select>
+    <select id="pOfficialIPA" style="min-width:220px">
+      <option value="">Đang tải danh sách IPA đã duyệt...</option>
+    </select>
     <input id="pNotes" placeholder="Ghi chú" style="flex:2;min-width:160px">
   </div>
   <div class="row">
     <input id="pFile" type="file" accept=".3105,.3106">
     <button onclick="uploadPatch()">Upload lên GitHub</button>
   </div>
-  <div class="small">Giới hạn file: 95 MB (giới hạn body của Cloudflare Workers).</div>
+  <div class="small">Chọn IPA đã duyệt mà Patch này được phép hoạt động. Giới hạn file: 95 MB (giới hạn body của Cloudflare Workers).</div>
   <div id="pUploadStatus" class="small"></div>
   <h3>Danh sách Patch</h3>
   <div id="patchList" class="muted">Đăng nhập để tải dữ liệu.</div>
@@ -1762,6 +1784,7 @@ async function loadPatches(){
         '<span class="pill">'+esc(p.channel)+'</span> <span class="pill">target '+esc(p.target)+'</span></div>'+
         '<div class="small">'+esc(new Date(Number(p.created_at)*1000).toLocaleString())+'</div></div>'+
         '<p class="small">Asset: '+esc(p.asset_name)+' · '+esc(bytes(p.size_bytes))+'</p>'+
+        '<p class="small">IPA áp dụng: '+esc(p.official_ipa_file_name||"Tất cả IPA đã duyệt (Patch cũ)")+'</p>'+
         '<p class="small">SHA-256: <code>'+esc(p.sha256)+'</code></p>'+
         '<p class="small">Release tag: <code>'+esc(p.release_tag)+'</code></p>'+
         (p.notes?'<p class="small">Ghi chú: '+esc(p.notes)+'</p>':'')+
@@ -1788,14 +1811,29 @@ async function loadOfficialIPA(){
   try{
     const j=await api('/admin/api/official-ipa');
     const el=document.getElementById('officialIPAList');el.replaceChildren();
-    const p=j.officialIPA;
-    if(!p){el.textContent='Chưa có IPA chính thức được duyệt.';return;}
-    const div=document.createElement('div');div.className='item';
-    div.innerHTML='<div class="item-title">'+esc(p.file_name)+' <span class="pill active">ĐANG ĐƯỢC DUYỆT</span></div>'+
-      '<p class="small">Info.plist: '+esc(p.info_plist_path)+'</p>'+
-      '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+
-      '<p class="small">IPA: '+esc(bytes(p.ipa_size))+' · Info.plist: '+esc(bytes(p.info_plist_size))+' · '+esc(date(p.created_at))+'</p>';
-    el.append(div);
+    const approved=j.officialIPAs||[];
+    const select=document.getElementById('pOfficialIPA');
+    select.replaceChildren();
+    if(!approved.length){
+      const option=document.createElement('option');option.value='';option.textContent='Chưa có IPA được duyệt';select.append(option);
+      el.textContent='Chưa có IPA chính thức được duyệt.';
+      return;
+    }
+    for(const ipa of approved){
+      const option=document.createElement('option');
+      option.value=ipa.id;
+      option.textContent=ipa.file_name+' · '+new Date(Number(ipa.created_at)*1000).toLocaleString();
+      select.append(option);
+    }
+    el.replaceChildren();
+    for(const p of approved){
+      const div=document.createElement('div');div.className='item';
+      div.innerHTML='<div class="item-title">'+esc(p.file_name)+' <span class="pill active">ĐÃ DUYỆT</span></div>'+
+        '<p class="small">Info.plist: '+esc(p.info_plist_path)+'</p>'+
+        '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+
+        '<p class="small">IPA: '+esc(bytes(p.ipa_size))+' · Info.plist: '+esc(bytes(p.info_plist_size))+' · '+esc(date(p.created_at))+'</p>';
+      el.append(div);
+    }
   }catch(e){document.getElementById('officialIPAList').textContent='Lỗi: '+e.message;}
 }
 async function uploadOfficialIPA(){
@@ -1804,7 +1842,7 @@ async function uploadOfficialIPA(){
   if(!f){alert('Chọn file IPA chính thức.');return;}
   if(!/\.ipa$/i.test(f.name)){alert('File phải có đuôi .ipa.');return;}
   if(f.size>95*1024*1024){alert('IPA vượt giới hạn 95 MB của Workers.');return;}
-  if(!confirm('Duyệt IPA này làm bản chính thức? IPA đang được duyệt sẽ bị thay thế.'))return;
+  if(!confirm('Duyệt IPA này? Các IPA đã duyệt trước đó vẫn được giữ trong danh sách.'))return;
   status.textContent='Đang đọc IPA và kiểm tra Info.plist...';
   try{
     const q=new URLSearchParams({filename:f.name});
@@ -1814,7 +1852,7 @@ async function uploadOfficialIPA(){
   }catch(e){status.textContent='Lỗi duyệt IPA: '+e.message;}
 }
 async function disableOfficialIPA(){
-  if(!confirm('Tắt whitelist IPA? Mọi phiên bản app sẽ bị từ chối xác thực và tải Patch.'))return;
+  if(!confirm('Tắt toàn bộ whitelist IPA? Mọi phiên bản app sẽ bị từ chối xác thực và tải Patch.'))return;
   try{await api('/admin/api/official-ipa/disable','POST',{});await loadOfficialIPA();document.getElementById('officialIPAStatus').textContent='Đã tắt whitelist IPA.';}
   catch(e){alert(e.message);}
 }
@@ -1827,11 +1865,13 @@ async function uploadPatch(){
   const channel=document.getElementById('pChannel').value;
   const target=document.getElementById('pTarget').value;
   const notes=document.getElementById('pNotes').value.trim();
+  const officialIPAId=document.getElementById('pOfficialIPA').value;
+  if(!officialIPAId){alert('Hãy duyệt IPA trước và chọn IPA áp dụng cho Patch.');return;}
   if(!f){alert('Chọn file .3105 hoặc .3106');return;}
   if(!/\.(3105|3106)$/i.test(f.name)){alert('File phải có đuôi .3105 hoặc .3106');return;}
   if(!name||!version){alert('Nhập tên và phiên bản');return;}
   if(f.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
-  const qs=new URLSearchParams({name,version,channel,target,notes,filename:f.name});
+  const qs=new URLSearchParams({name,version,channel,target,notes,filename:f.name,officialIPAId});
   const status=document.getElementById('pUploadStatus');
   status.textContent='Đang upload '+f.name+' ('+bytes(f.size)+')...';
   try{
