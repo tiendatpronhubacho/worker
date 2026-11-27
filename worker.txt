@@ -1532,7 +1532,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <input id="officialIPAFile" type="file" accept=".ipa,application/octet-stream">
     <button onclick="uploadOfficialIPA()">Duyệt IPA này</button>
     <button class="danger" onclick="disableOfficialIPA()">Tắt whitelist</button>
-    <button class="danger" onclick="deleteSelectedOfficialIPA()">Xóa IPA đã chọn</button>
+    <button class="secondary" onclick="setAllOfficialIPAChecks(true)">Chọn tất cả</button>
+    <button class="secondary" onclick="setAllOfficialIPAChecks(false)">Bỏ chọn</button>
+    <button class="danger" onclick="deleteSelectedOfficialIPA()">Xóa các IPA đã tích</button>
   </div>
   <div id="officialIPAStatus" class="small"></div>
   <div id="officialIPAList" class="muted">Đăng nhập để tải dữ liệu.</div>
@@ -1898,7 +1900,8 @@ async function loadOfficialIPA(){
     el.replaceChildren();
     for(const p of approved){
       const div=document.createElement('div');div.className='item';
-      div.innerHTML='<div class="item-title">'+esc(p.file_name)+' <span class="pill active">ĐÃ DUYỆT</span></div>'+
+      div.innerHTML='<label style="display:flex;gap:10px;align-items:center;font-weight:600"><input type="checkbox" class="official-ipa-delete-check" value="'+esc(p.id)+'"> Chọn xóa</label>'+
+        '<div class="item-title">'+esc(p.file_name)+' <span class="pill active">ĐÃ DUYỆT</span></div>'+
         '<p class="small">Info.plist: '+esc(p.info_plist_path)+'</p>'+
         '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+
         (p.build_id_sha256?'<p class="small">SHA-256 OfficialBuildID: <code>'+esc(p.build_id_sha256)+'</code></p>':'')+
@@ -1987,17 +1990,23 @@ async function disableOfficialIPA(){
   catch(e){alert(e.message);}
 }
 
+function setAllOfficialIPAChecks(checked){
+  document.querySelectorAll('.official-ipa-delete-check').forEach(el=>{el.checked=checked;});
+}
 async function deleteSelectedOfficialIPA(){
-  const select=document.getElementById('pOfficialIPA');
-  const id=select.value;
-  if(!id){alert('Hãy chọn IPA cần xóa trong danh sách.');return;}
-  const fileName=select.options[select.selectedIndex]?.textContent||id;
-  if(!confirm('Xóa IPA đã duyệt này khỏi whitelist?\\n'+fileName+'\\nCác bản build dùng IPA này sẽ không còn được xác thực.'))return;
-  try{
-    await api('/admin/api/official-ipa/'+encodeURIComponent(id)+'/delete','POST',{});
-    document.getElementById('officialIPAStatus').textContent='Đã xóa IPA khỏi danh sách duyệt.';
-    await loadOfficialIPA();
-  }catch(e){alert('Không thể xóa IPA: '+e.message);}
+  const ids=Array.from(document.querySelectorAll('.official-ipa-delete-check:checked')).map(el=>el.value);
+  if(!ids.length){alert('Hãy tích chọn ít nhất một IPA trong danh sách cần xóa.');return;}
+  if(!confirm('Bạn sắp xóa '+ids.length+' IPA đã chọn khỏi whitelist.\\nCác bản build dùng những IPA này sẽ không còn được xác thực.\\nTiếp tục?'))return;
+  const status=document.getElementById('officialIPAStatus');
+  status.textContent='Đang xóa '+ids.length+' IPA...';
+  let deleted=0,failed=[];
+  for(const id of ids){
+    try{await api('/admin/api/official-ipa/'+encodeURIComponent(id)+'/delete','POST',{});deleted++;}
+    catch(e){failed.push(id+': '+e.message);}
+  }
+  await loadOfficialIPA();
+  status.textContent='Đã xóa '+deleted+'/'+ids.length+' IPA khỏi whitelist.'+(failed.length?' Lỗi: '+failed.join(' | '):'');
+  if(failed.length)alert('Một số IPA chưa xóa được:\\n'+failed.join('\\n'));
 }
 
 async function uploadPatch(){
