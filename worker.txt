@@ -1538,7 +1538,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
 })();
 </script>
 <script>
-let token=sessionStorage.getItem('ipa_admin_token')||'';
+let token='';
+try{token=sessionStorage.getItem('ipa_admin_token')||'';}catch(storageError){}
 let allDevices=[];
 let searchTimer=null;
 document.getElementById('token').value=token;
@@ -1587,7 +1588,7 @@ async function login(){
   token=document.getElementById('token').value.trim();
   try{
     await api('/admin/api/licenses');
-    sessionStorage.setItem('ipa_admin_token',token);
+    try{sessionStorage.setItem('ipa_admin_token',token);}catch(storageError){}
     document.getElementById('auth').textContent='Đã xác thực';
     await loadAll();
     await loadServerState();
@@ -1595,6 +1596,7 @@ async function login(){
     await loadOfficialIPA();
   }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
 }
+window.login = login;
 function logout(){
   sessionStorage.removeItem('ipa_admin_token');token='';
   document.getElementById('token').value='';
@@ -1984,12 +1986,22 @@ async function uploadPatch(){
   }catch(e){status.textContent='Lỗi upload: '+e.message;}
 }
 // Expose handlers explicitly for HTML inline onclick/onchange/oninput attributes.
-Object.assign(window, {
-  login, logout, showTab, setServerMode, loadServerState,
-  createLicense, loadAll, reencryptAll, scheduleLicenseSearch,
-  loadLicenses, renderDevices, loadPatches, uploadPatch,
-  loadOfficialIPA, uploadOfficialIPA, disableOfficialIPA, copyNewKey
-});
+window.logout=logout;
+window.showTab=showTab;
+window.setServerMode=setServerMode;
+window.loadServerState=loadServerState;
+window.createLicense=createLicense;
+window.loadAll=loadAll;
+window.reencryptAll=reencryptAll;
+window.scheduleLicenseSearch=scheduleLicenseSearch;
+window.loadLicenses=loadLicenses;
+window.renderDevices=renderDevices;
+window.loadPatches=loadPatches;
+window.uploadPatch=uploadPatch;
+window.loadOfficialIPA=loadOfficialIPA;
+window.uploadOfficialIPA=uploadOfficialIPA;
+window.disableOfficialIPA=disableOfficialIPA;
+window.copyNewKey=copyNewKey;
 
 try{showTab(sessionStorage.getItem('ipa_admin_tab')||'system');}catch{showTab('system');}
 if(token)login();
