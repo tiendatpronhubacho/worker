@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -196,12 +196,22 @@ function validBuildHash(v) {
 async function officialBuildForHash(env, hash) {
   if (!validBuildHash(hash)) return null;
   return env.DB.prepare(
-    "SELECT id,file_name,info_plist_sha256,build_id_sha256 FROM official_ipa_builds WHERE (info_plist_sha256=? OR build_id_sha256=?) AND active=1 ORDER BY created_at DESC LIMIT 1"
+    "SELECT id,file_name,info_plist_sha256,build_id_sha256,mode,mode_message FROM official_ipa_builds WHERE (info_plist_sha256=? OR build_id_sha256=?) AND active=1 ORDER BY created_at DESC LIMIT 1"
   ).bind(hash, hash).first();
 }
 
 async function isOfficialBuild(env, hash) {
   return !!(await officialBuildForHash(env, hash));
+}
+
+function officialIPAModeError(ipa) {
+  if (!ipa || !["locked", "maintenance"].includes(ipa.mode || "normal")) return null;
+  const mode = ipa.mode;
+  const error = mode === "locked" ? "ipa_locked" : "ipa_maintenance";
+  const fallback = mode === "locked"
+    ? "Phiên bản IPA này đã bị khóa. Vui lòng liên hệ quản trị viên."
+    : "Phiên bản IPA này đang bảo trì. Vui lòng thử lại sau.";
+  return { ok: false, error, code: error, status: mode, ipaId: ipa.id, ipaName: ipa.file_name, message: ipa.mode_message || fallback };
 }
 
 function cors(req, env) {
@@ -447,11 +457,12 @@ async function ensurePatchSchema(env) {
 
 
 async function ensureOfficialIPASchema(env) {
-  await env.DB.prepare("CREATE TABLE IF NOT EXISTS official_ipa_builds (id TEXT PRIMARY KEY, file_name TEXT NOT NULL, info_plist_path TEXT NOT NULL, info_plist_sha256 TEXT NOT NULL, build_id_sha256 TEXT, info_plist_size INTEGER NOT NULL, ipa_size INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS official_ipa_builds (id TEXT PRIMARY KEY, file_name TEXT NOT NULL, info_plist_path TEXT NOT NULL, info_plist_sha256 TEXT NOT NULL, build_id_sha256 TEXT, info_plist_size INTEGER NOT NULL, ipa_size INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, mode TEXT NOT NULL DEFAULT 'normal', mode_message TEXT, created_at INTEGER NOT NULL)").run();
   const columns = await env.DB.prepare("PRAGMA table_info(official_ipa_builds)").all();
-  if (!(columns.results || []).some(c => c.name === "build_id_sha256")) {
-    await env.DB.prepare("ALTER TABLE official_ipa_builds ADD COLUMN build_id_sha256 TEXT").run();
-  }
+  const names = new Set((columns.results || []).map(c => c.name));
+  if (!names.has("build_id_sha256")) await env.DB.prepare("ALTER TABLE official_ipa_builds ADD COLUMN build_id_sha256 TEXT").run();
+  if (!names.has("mode")) await env.DB.prepare("ALTER TABLE official_ipa_builds ADD COLUMN mode TEXT NOT NULL DEFAULT 'normal'").run();
+  if (!names.has("mode_message")) await env.DB.prepare("ALTER TABLE official_ipa_builds ADD COLUMN mode_message TEXT").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_official_ipa_active ON official_ipa_builds(active, created_at)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_official_ipa_build_id ON official_ipa_builds(build_id_sha256, active)").run();
 }
@@ -566,9 +577,10 @@ async function issueChallenge(req, env) {
       !["register", "verify", "patch_download", "patch_apply"].includes(b.action)) {
     return json({ ok: false, error: "invalid_request" }, 400);
   }
-  if (!validBuildHash(b.buildHash) || !(await isOfficialBuild(env, b.buildHash))) {
-    return json({ ok: false, error: "official_ipa_required" }, 403);
-  }
+  const officialIPA = await officialBuildForHash(env, b.buildHash);
+  if (!officialIPA) return json({ ok: false, error: "official_ipa_required" }, 403);
+  const ipaUnavailable = officialIPAModeError(officialIPA);
+  if (ipaUnavailable) return json(ipaUnavailable, 503);
   const t = now();
   let recent;
   try {
@@ -602,7 +614,10 @@ async function issueChallenge(req, env) {
 }
 
 async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
-  if (!validBuildHash(b.buildHash) || !(await isOfficialBuild(env, b.buildHash))) return "official_ipa_required";
+  const officialIPA = await officialBuildForHash(env, b.buildHash);
+  if (!officialIPA) return "official_ipa_required";
+  const ipaUnavailable = officialIPAModeError(officialIPA);
+  if (ipaUnavailable) return ipaUnavailable.error;
   if (typeof b.challenge !== "string" || !b.challenge ||
       typeof b.signature !== "string" || !b.signature) return "missing_challenge_or_signature";
   if (typeof publicKeyB64 !== "string" || !publicKeyB64) return "missing_public_key";
@@ -962,9 +977,27 @@ async function downloadPatch(req, env) {
 
 
 async function adminGetOfficialIPA(env) {
-  const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,build_id_sha256,info_plist_size,ipa_size,active,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 50").all();
+  const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,build_id_sha256,info_plist_size,ipa_size,active,mode,mode_message,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 50").all();
   const approved = results.filter(x => Number(x.active) === 1);
   return json({ officialIPA: approved[0] || null, officialIPAs: approved, history: results });
+}
+
+async function adminSetOfficialIPAMode(req, env, officialIPAId) {
+  const id = String(officialIPAId || "").trim();
+  const b = await body(req);
+  const mode = String(b?.mode || "");
+  if (!id || id.length > 80) return json({ error: "official_ipa_selection_required" }, 400);
+  if (!["normal", "locked", "maintenance"].includes(mode)) return json({ error: "invalid_ipa_mode" }, 400);
+  const existing = await env.DB.prepare("SELECT id,file_name FROM official_ipa_builds WHERE id=? AND active=1").bind(id).first();
+  if (!existing) return json({ error: "official_ipa_not_found" }, 404);
+  const fallback = mode === "locked"
+    ? "Phiên bản IPA này đã bị khóa. Vui lòng liên hệ quản trị viên."
+    : mode === "maintenance"
+      ? "Phiên bản IPA này đang bảo trì. Vui lòng thử lại sau."
+      : null;
+  const message = mode === "normal" ? null : String(b?.message || fallback).trim().slice(0, 240) || fallback;
+  await env.DB.prepare("UPDATE official_ipa_builds SET mode=?,mode_message=? WHERE id=? AND active=1").bind(mode, message, id).run();
+  return json({ ok: true, id, fileName: existing.file_name, mode, message });
 }
 
 async function adminUploadOfficialIPA(req, env) {
@@ -1942,11 +1975,31 @@ async function loadOfficialIPA(){
     for(const p of approved){
       const div=document.createElement('div');div.className='item';
       div.innerHTML='<label style="display:flex;gap:10px;align-items:center;font-weight:600"><input type="checkbox" class="official-ipa-delete-check" value="'+esc(p.id)+'"> Chọn xóa</label>'+
-        '<div class="item-title">'+esc(p.file_name)+' <span class="pill active">ĐÃ DUYỆT</span></div>'+
+        '<div class="item-title">'+esc(p.file_name)+' <span class="pill '+((p.mode||'normal')==='normal'?'active':'blocked')+'">'+((p.mode||'normal')==='locked'?'ĐÃ KHÓA':(p.mode||'normal')==='maintenance'?'ĐANG BẢO TRÌ':'ĐANG HOẠT ĐỘNG')+'</span></div>'+
+        (p.mode_message?'<p class="small">Thông báo: '+esc(p.mode_message)+'</p>':'')+
+        '<div class="actions"><button class="secondary" data-ipa-mode="normal">Mở khóa</button><button class="danger" data-ipa-mode="locked">Khóa IPA</button><button class="secondary" data-ipa-mode="maintenance">Bảo trì</button></div>'+
         '<p class="small">Info.plist: '+esc(p.info_plist_path)+'</p>'+
         '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+
         (p.build_id_sha256?'<p class="small">SHA-256 OfficialBuildID: <code>'+esc(p.build_id_sha256)+'</code></p>':'')+
         '<p class="small">IPA: '+esc(bytes(p.ipa_size))+' · Info.plist: '+esc(bytes(p.info_plist_size))+' · '+esc(date(p.created_at))+'</p>';
+      div.querySelectorAll('[data-ipa-mode]').forEach(button=>{
+        button.onclick=async()=>{
+          const mode=button.dataset.ipaMode;
+          const labels={normal:'MỞ KHÓA',locked:'KHÓA IPA',maintenance:'BẬT BẢO TRÌ'};
+          if(!confirm(labels[mode]+' cho '+p.file_name+'?'))return;
+          let message=null;
+          if(mode!=='normal'){
+            const fallback=mode==='locked'?'Phiên bản IPA này đã bị khóa. Vui lòng liên hệ quản trị viên.':'Phiên bản IPA này đang bảo trì. Vui lòng thử lại sau.';
+            message=prompt('Thông báo hiển thị trong App (tối đa 240 ký tự):',p.mode_message||fallback);
+            if(message===null)return;
+          }
+          try{
+            await api('/admin/api/official-ipa/'+encodeURIComponent(p.id)+'/mode','POST',{mode,message});
+            await loadOfficialIPA();
+            document.getElementById('officialIPAStatus').textContent='Đã cập nhật '+p.file_name+': '+labels[mode]+'.';
+          }catch(e){alert('Không cập nhật được trạng thái IPA: '+e.message);}
+        };
+      });
       el.append(div);
     }
   }catch(e){document.getElementById('officialIPAList').textContent='Lỗi: '+e.message;}
@@ -2254,6 +2307,8 @@ async function handle(req, env) {
     if (path === "/admin/api/official-ipa" && method === "GET") return adminGetOfficialIPA(env);
     if (path === "/admin/api/official-ipa/upload" && method === "POST") return adminUploadOfficialIPA(req, env);
     if (path === "/admin/api/official-ipa/disable" && method === "POST") return adminDisableOfficialIPA(env);
+    const officialIPAMode = path.match(/^\/admin\/api\/official-ipa\/([^/]+)\/mode$/);
+    if (officialIPAMode && method === "POST") return adminSetOfficialIPAMode(req, env, decodeURIComponent(officialIPAMode[1]));
     const officialIPADelete = path.match(/^\/admin\/api\/official-ipa\/([^/]+)\/delete$/);
     if (officialIPADelete && method === "POST") return adminDeleteOfficialIPA(env, decodeURIComponent(officialIPADelete[1]));
 
