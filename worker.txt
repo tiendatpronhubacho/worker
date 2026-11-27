@@ -1017,6 +1017,20 @@ async function adminDisableOfficialIPA(env) {
   return json({ ok: true, active: false });
 }
 
+async function adminDeleteOfficialIPA(env, officialIPAId) {
+  const id = String(officialIPAId || "").trim();
+  if (!id || id.length > 80) return json({ error: "official_ipa_selection_required" }, 400);
+  const existing = await env.DB.prepare(
+    "SELECT id,file_name FROM official_ipa_builds WHERE id=? AND active=1"
+  ).bind(id).first();
+  if (!existing) return json({ error: "official_ipa_not_found" }, 404);
+  // Soft-delete: remove from the approved whitelist while preserving audit history.
+  await env.DB.prepare(
+    "UPDATE official_ipa_builds SET active=0 WHERE id=? AND active=1"
+  ).bind(id).run();
+  return json({ ok: true, deleted: true, id, fileName: existing.file_name });
+}
+
 async function adminListPatches(env) {
 
   const { results } = await env.DB.prepare(
@@ -1518,6 +1532,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <input id="officialIPAFile" type="file" accept=".ipa,application/octet-stream">
     <button onclick="uploadOfficialIPA()">Duyệt IPA này</button>
     <button class="danger" onclick="disableOfficialIPA()">Tắt whitelist</button>
+    <button class="danger" onclick="deleteSelectedOfficialIPA()">Xóa IPA đã chọn</button>
   </div>
   <div id="officialIPAStatus" class="small"></div>
   <div id="officialIPAList" class="muted">Đăng nhập để tải dữ liệu.</div>
@@ -1972,6 +1987,19 @@ async function disableOfficialIPA(){
   catch(e){alert(e.message);}
 }
 
+async function deleteSelectedOfficialIPA(){
+  const select=document.getElementById('pOfficialIPA');
+  const id=select.value;
+  if(!id){alert('Hãy chọn IPA cần xóa trong danh sách.');return;}
+  const fileName=select.options[select.selectedIndex]?.textContent||id;
+  if(!confirm('Xóa IPA đã duyệt này khỏi whitelist?\\n'+fileName+'\\nCác bản build dùng IPA này sẽ không còn được xác thực.'))return;
+  try{
+    await api('/admin/api/official-ipa/'+encodeURIComponent(id)+'/delete','POST',{});
+    document.getElementById('officialIPAStatus').textContent='Đã xóa IPA khỏi danh sách duyệt.';
+    await loadOfficialIPA();
+  }catch(e){alert('Không thể xóa IPA: '+e.message);}
+}
+
 async function uploadPatch(){
 
   const f=document.getElementById('pFile').files[0];
@@ -2011,6 +2039,7 @@ window.uploadPatch=uploadPatch;
 window.loadOfficialIPA=loadOfficialIPA;
 window.uploadOfficialIPA=uploadOfficialIPA;
 window.disableOfficialIPA=disableOfficialIPA;
+window.deleteSelectedOfficialIPA=deleteSelectedOfficialIPA;
 window.copyNewKey=copyNewKey;
 
 try{showTab(sessionStorage.getItem('ipa_admin_tab')||'system');}catch{showTab('system');}
@@ -2116,6 +2145,8 @@ async function handle(req, env) {
     if (path === "/admin/api/official-ipa" && method === "GET") return adminGetOfficialIPA(env);
     if (path === "/admin/api/official-ipa/upload" && method === "POST") return adminUploadOfficialIPA(req, env);
     if (path === "/admin/api/official-ipa/disable" && method === "POST") return adminDisableOfficialIPA(env);
+    const officialIPADelete = path.match(/^\/admin\/api\/official-ipa\/([^/]+)\/delete$/);
+    if (officialIPADelete && method === "POST") return adminDeleteOfficialIPA(env, decodeURIComponent(officialIPADelete[1]));
 
     if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
     if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
