@@ -1402,7 +1402,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <section>
   <div class="row">
     <input id="token" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" style="flex:1;min-width:220px">
-    <button onclick="login()">Đăng nhập</button>
+    <button onclick="window.login()">Đăng nhập</button>
     <button class="secondary" onclick="logout()">Đăng xuất</button>
     <span id="auth" class="small"></span>
   </div>
@@ -1529,6 +1529,12 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <script>
 (function(){
   var box=document.getElementById('admin-js-diagnostic');
+  window.__adminReady=false;
+  window.__adminDoLogin=null;
+  window.login=function(){
+    if(typeof window.__adminDoLogin==='function')return window.__adminDoLogin();
+    if(box)box.textContent='ADMIN JS CHƯA KHỞI TẠO: script chính chưa đăng ký hàm đăng nhập.';
+  };
   window.addEventListener('error',function(e){
     if(box)box.textContent='LỖI JAVASCRIPT: '+(e.message||'Không rõ')+' · dòng '+(e.lineno||'?');
   });
@@ -1538,6 +1544,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
 })();
 </script>
 <script>
+var adminDiag=document.getElementById("admin-js-diagnostic");
+if(adminDiag)adminDiag.textContent="Admin JS: đang khởi chạy...";
 let token='';
 try{token=sessionStorage.getItem('ipa_admin_token')||'';}catch(storageError){}
 let allDevices=[];
@@ -1596,7 +1604,9 @@ async function login(){
     await loadOfficialIPA();
   }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
 }
-window.login = login;
+window.__adminDoLogin=login;
+window.__adminReady=true;
+if(adminDiag)adminDiag.textContent="Admin JS: đã khởi chạy đầy đủ.";
 function logout(){
   sessionStorage.removeItem('ipa_admin_token');token='';
   document.getElementById('token').value='';
