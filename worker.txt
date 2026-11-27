@@ -1734,9 +1734,12 @@ async function loadLicenses(){
         (isUnlimited?'':'<button class="secondary" data-action="extend">Gia hạn</button>')+
         '<button class="secondary" data-action="copyid">Sao chép ID</button>'+
         '<button class="secondary" data-action="devices">Quản lý thiết bị ('+total+')</button>'+
+        (total>0?'<button class="danger" data-action="logout-all">ĐĂNG XUẤT TẤT CẢ THIẾT BỊ</button>':'')+
         '</div>'+
         '<div class="license-devices" data-license-devices hidden></div>';
       wrap.querySelector('[data-action="toggle"]').onclick=()=>licenseAction(l.id,l.status==='active'?'revoke':'activate');
+      const logoutAllBtn=wrap.querySelector('[data-action="logout-all"]');
+      if(logoutAllBtn)logoutAllBtn.onclick=()=>logoutAllLicenseDevices(l.id,total);
       wrap.querySelector('[data-action="devices"]').onclick=async()=>{
         const panel=wrap.querySelector('[data-license-devices]');
         if(!panel.hidden){panel.hidden=true;return;}
@@ -1849,6 +1852,16 @@ async function licenseAction(id,act){
   if(!confirm(msg))return;
   try{await api('/admin/api/licenses/'+encodeURIComponent(id)+'/'+act,'POST',{});await loadAll();}
   catch(e){alert(e.message);}
+}
+async function logoutAllLicenseDevices(id,count){
+  const warning='Bạn sắp đăng xuất '+count+' thiết bị khỏi License này.\\n\\nToàn bộ liên kết thiết bị sẽ bị xóa. Key và hạn sử dụng vẫn được giữ nguyên. Người còn biết key có thể đăng ký lại.\\n\\nBạn có chắc chắn muốn tiếp tục?';
+  if(!confirm(warning))return;
+  if(!confirm('XÁC NHẬN LẦN CUỐI: Gỡ liên kết TẤT CẢ thiết bị của riêng License này?'))return;
+  try{
+    const result=await api('/admin/api/licenses/'+encodeURIComponent(id)+'/logout-all','POST',{});
+    alert('Đã đăng xuất '+Number(result.removed||0)+' thiết bị khỏi License.');
+    await loadAll();
+  }catch(e){alert('Không thể đăng xuất thiết bị: '+e.message);}
 }
 async function renameLicense(id,current){
   const label=prompt('Tên khách hàng / ghi chú mới:',current);
@@ -2221,6 +2234,23 @@ async function handle(req, env) {
           .bind(action === "block" ? "blocked" : "active", deviceId).run();
       }
       return json({ ok: true });
+    }
+
+    const logoutAllMatch = path.match(/^\\/admin\\/api\\/licenses\\/([^/]+)\\/logout-all$/);
+    if (logoutAllMatch && method === "POST") {
+      const id = decodeURIComponent(logoutAllMatch[1]);
+      const license = await env.DB.prepare("SELECT id FROM licenses WHERE id=?").bind(id).first();
+      if (!license) return json({ error: "license_not_found" }, 404);
+      const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM devices WHERE license_id=?").bind(id).first();
+      const removed = Number(count?.n || 0);
+      if (removed > 0) {
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM license_challenges WHERE device_id IN (SELECT id FROM devices WHERE license_id=?)").bind(id),
+          env.DB.prepare("DELETE FROM devices WHERE license_id=?").bind(id)
+        ]);
+      }
+      console.log("admin-license-logout-all", JSON.stringify({ licenseId: id, removed }));
+      return json({ ok: true, removed });
     }
 
     const renameMatch = path.match(/^\/admin\/api\/licenses\/([^/]+)\/rename$/);
