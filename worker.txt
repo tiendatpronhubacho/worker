@@ -2049,6 +2049,7 @@ window.loadOfficialIPA=loadOfficialIPA;
 window.uploadOfficialIPA=uploadOfficialIPA;
 window.disableOfficialIPA=disableOfficialIPA;
 window.deleteSelectedOfficialIPA=deleteSelectedOfficialIPA;
+window.setAllOfficialIPAChecks=setAllOfficialIPAChecks;
 window.copyNewKey=copyNewKey;
 
 try{showTab(sessionStorage.getItem('ipa_admin_tab')||'system');}catch{showTab('system');}
