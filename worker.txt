@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -437,6 +437,17 @@ async function ensurePatchSchema(env) {
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS idx_patches_active ON patches(active, target, channel)"
   ).run();
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS patch_ipa_targets (
+      patch_id TEXT NOT NULL,
+      official_ipa_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY(patch_id, official_ipa_id),
+      FOREIGN KEY(patch_id) REFERENCES patches(id) ON DELETE CASCADE
+    )
+  `).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_patch_ipa_targets_ipa ON patch_ipa_targets(official_ipa_id, patch_id)").run();
+  await env.DB.prepare("INSERT OR IGNORE INTO patch_ipa_targets(patch_id,official_ipa_id,created_at) SELECT id,official_ipa_id,created_at FROM patches WHERE official_ipa_id IS NOT NULL AND official_ipa_id<>''").run();
 
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS download_tickets (
@@ -841,7 +852,7 @@ async function listPatches(req, env) {
   const official = await officialBuildForHash(env, buildHash);
   if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
   const { results } = await env.DB.prepare(
-    "SELECT id,name,version,channel,target,category,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (official_ipa_id IS NULL OR official_ipa_id=?) ORDER BY created_at DESC LIMIT 50"
+    "SELECT id,name,version,channel,target,category,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?) OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)) ORDER BY created_at DESC LIMIT 50"
   ).bind(target, channel, official.id).all();
   return json({ ok: true, patches: results });
 }
@@ -1068,11 +1079,26 @@ async function adminDeleteOfficialIPA(env, officialIPAId) {
 }
 
 async function adminListPatches(env) {
-
-  const { results } = await env.DB.prepare(
-    "SELECT p.*,o.file_name AS official_ipa_file_name FROM patches p LEFT JOIN official_ipa_builds o ON o.id=p.official_ipa_id ORDER BY p.created_at DESC LIMIT 200"
-  ).all();
+  const { results } = await env.DB.prepare(`
+    SELECT p.*,o.file_name AS official_ipa_file_name,
+      (SELECT GROUP_CONCAT(t.official_ipa_id, ',') FROM patch_ipa_targets t WHERE t.patch_id=p.id) AS assigned_ipa_ids
+    FROM patches p LEFT JOIN official_ipa_builds o ON o.id=p.official_ipa_id
+    ORDER BY p.created_at DESC LIMIT 200
+  `).all();
   return json({ patches: results });
+}
+
+async function adminAssignPatchToIPA(req, env, patchId) {
+  const b = await body(req);
+  const officialIPAId = String(b?.officialIPAId || "").trim();
+  if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
+  const patch = await env.DB.prepare("SELECT id,official_ipa_id FROM patches WHERE id=?").bind(patchId).first();
+  if (!patch) return json({ error: "patch_not_found" }, 404);
+  const ipa = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
+  if (!ipa) return json({ error: "selected_official_ipa_not_approved" }, 400);
+  if (patch.official_ipa_id) await env.DB.prepare("INSERT OR IGNORE INTO patch_ipa_targets(patch_id,official_ipa_id,created_at) VALUES(?,?,?)").bind(patch.id,patch.official_ipa_id,now()).run();
+  await env.DB.prepare("INSERT OR IGNORE INTO patch_ipa_targets(patch_id,official_ipa_id,created_at) VALUES(?,?,?)").bind(patch.id,officialIPAId,now()).run();
+  return json({ ok: true, patchId, officialIPAId });
 }
 
 async function adminUploadPatch(req, env) {
@@ -1573,6 +1599,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <button onclick="uploadPatch()">Upload lên GitHub</button>
   </div>
   <div class="small">Chọn IPA đã duyệt mà Patch này được phép hoạt động. Giới hạn file: 95 MB (giới hạn body của Cloudflare Workers).</div>
+  <h3>Dùng lại Patch đã upload</h3>
+  <div class="row"><select id="pReusePatch" style="flex:2;min-width:220px"><option value="">Đang tải Patch...</option></select><select id="pReuseIPA" style="flex:2;min-width:220px"><option value="">Chọn IPA mới</option></select><button onclick="assignExistingPatch()">Gán Patch đã chọn</button></div>
+  <div class="small">Dùng lại asset GitHub cho IPA mới, không cần upload lại file.</div>
   <div id="pUploadStatus" class="small"></div>
   <h3>Danh sách Patch</h3>
   <div id="patchList" class="muted">Đăng nhập để tải dữ liệu.</div>
@@ -1580,7 +1609,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 
 </div>
 
-<div id="tab-theme" class="tab-panel"><section><h2>Trình thiết kế giao diện App</h2><p class="small">Các thông số nền, màu chủ đạo, độ tối và độ trong suốt thẻ áp dụng đồng thời cho Trang chủ và màn hình Patch. Xem trước cả hai màn hình trước khi xuất bản.</p><div class="row"><button onclick="setThemeEditorMode('design')">Kéo thả</button><button class="secondary" onclick="setThemeEditorMode('style')">Tùy chỉnh</button></div></section><div class="theme-grid"><section id="themeDesignPanel"><h3>Thành phần – kéo để sắp xếp</h3><div id="themeComponents"></div></section><section id="themeStylePanel"><h3>Thông số</h3><label>Tiêu đề<input id="themeTitle" oninput="previewTheme()"></label><label>Mô tả<input id="themeSubtitle" oninput="previewTheme()"></label><label>Ảnh nền HTTPS<input id="themeBackground" oninput="previewTheme()"></label><label>Màu chủ đạo<input id="themeAccent" type="color" oninput="previewTheme()"></label><label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label></section><section class="theme-preview-wrap"><h3>Xem trước iPhone</h3><div class="phone-frame"><div id="themePreview" class="phone-screen"><h2 id="previewTitle">TIENDAT</h2><p id="previewSubtitle">PATCH CONTROL CENTER</p><div id="previewCards" style="padding:10px;border-radius:12px;background:rgba(255,255,255,.1)">DEVICE STATUS<br><br>LAUNCH GAME<br><br>Clean Cache &amp; Temp</div><div id="previewPatch" style="margin-top:12px;padding:10px;border:1px solid #fff;border-radius:12px;background:rgba(255,255,255,.1);text-align:left"><b>PATCH · AIM</b><div style="margin-top:8px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">AIM CONFIG <span style="float:right">●</span></div><div style="margin-top:6px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">MOD PATCH <span style="float:right">●</span></div></div><footer id="previewTabs">Trang chủ　 Tính năng　 Cài đặt</footer></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span></section></div>
+<div id="tab-theme" class="tab-panel"><section><h2>Trình thiết kế giao diện App</h2><p class="small">Các thông số nền, màu chủ đạo, độ tối và độ trong suốt thẻ áp dụng đồng thời cho Trang chủ và màn hình Patch. Xem trước cả hai màn hình trước khi xuất bản.</p><div class="row"><button onclick="setThemeEditorMode('design')">Kéo thả</button><button class="secondary" onclick="setThemeEditorMode('style')">Tùy chỉnh</button></div></section><div class="theme-grid"><section id="themeDesignPanel"><h3>Thành phần – kéo để sắp xếp</h3><div id="themeComponents"></div></section><section id="themeStylePanel"><h3>Thông số</h3><label>Tiêu đề<input id="themeTitle" oninput="previewTheme()"></label><label>Mô tả<input id="themeSubtitle" oninput="previewTheme()"></label><label>Ảnh nền HTTPS<input id="themeBackground" oninput="previewTheme()"></label><label>Màu chủ đạo<input id="themeAccent" type="color" oninput="previewTheme()"></label><label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label><label>Tên tiêu đề màn hình Patch<input id="themePatchTitle" oninput="previewTheme()"></label><h3>Đổi tên Patch hiển thị</h3><p class="small">Tên mới chỉ áp dụng trong App, không đổi file gốc.</p><div id="themePatchNames" class="small">Đang tải...</div></section><section class="theme-preview-wrap"><h3>Xem trước iPhone</h3><div class="phone-frame"><div id="themePreview" class="phone-screen"><h2 id="previewTitle">TIENDAT</h2><p id="previewSubtitle">PATCH CONTROL CENTER</p><div id="previewCards" style="padding:10px;border-radius:12px;background:rgba(255,255,255,.1)">DEVICE STATUS<br><br>LAUNCH GAME<br><br>Clean Cache &amp; Temp</div><div id="previewPatch" style="margin-top:12px;padding:10px;border:1px solid #fff;border-radius:12px;background:rgba(255,255,255,.1);text-align:left"><b>PATCH · AIM</b><div style="margin-top:8px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">AIM CONFIG <span style="float:right">●</span></div><div style="margin-top:6px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">MOD PATCH <span style="float:right">●</span></div></div><footer id="previewTabs">Trang chủ　 Tính năng　 Cài đặt</footer></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span></section></div>
 <div id="tab-ipa" class="tab-panel">
 <section>
   <div class="row spread"><h2>IPA chính thức</h2>
@@ -1919,6 +1948,8 @@ async function extendLicense(id){
 async function loadPatches(){
   try{
     const j=await api('/admin/api/patches');
+    window.adminPatchRows=j.patches||[];
+    renderReusePatchOptions();
     const el=document.getElementById('patchList'); el.replaceChildren();
     const rows=j.patches||[];
     if(!rows.length){el.textContent='Chưa có Patch nào.';return;}
@@ -1953,6 +1984,29 @@ async function loadPatches(){
   }catch(e){document.getElementById('patchList').textContent='Lỗi: '+e.message;}
 }
 
+function renderReusePatchOptions(){
+  const select=document.getElementById('pReusePatch');if(!select)return;
+  const previous=select.value;select.replaceChildren();
+  const rows=(window.adminPatchRows||[]).filter(p=>p.active);
+  if(!rows.length){select.add(new Option('Chưa có Patch đã upload',''));return;}
+  rows.forEach(p=>select.add(new Option(p.name+' · v'+p.version+' · '+p.target,p.id)));
+  if(rows.some(p=>p.id===previous))select.value=previous;
+}
+async function assignExistingPatch(){
+  const patchId=document.getElementById('pReusePatch').value,officialIPAId=document.getElementById('pReuseIPA').value;
+  if(!patchId||!officialIPAId){alert('Chọn Patch cũ và IPA mới.');return;}
+  const p=(window.adminPatchRows||[]).find(x=>x.id===patchId);
+  if(!confirm('Gán Patch “'+(p?.name||'')+'” cho IPA mới? Không upload lại file.'))return;
+  const status=document.getElementById('pUploadStatus');status.textContent='Đang gán Patch...';
+  try{await api('/admin/api/patches/'+encodeURIComponent(patchId)+'/assign','POST',{officialIPAId});status.textContent='Đã gán Patch cũ cho IPA mới.';await loadPatches();}
+  catch(e){status.textContent='Lỗi gán Patch: '+e.message;}
+}
+async function renderThemePatchNames(saved){
+  const box=document.getElementById('themePatchNames');if(!box)return;
+  try{const j=await api('/admin/api/patches');const rows=j.patches||[];box.replaceChildren();if(!rows.length){box.textContent='Chưa có Patch.';return;}
+    rows.forEach(p=>{const label=document.createElement('label');label.textContent=p.name+' · v'+p.version;const input=document.createElement('input');input.dataset.themePatchId=p.id;input.placeholder=p.name;input.value=(saved||{})[p.id]||'';input.oninput=previewTheme;label.append(input);box.append(label);});
+  }catch(e){box.textContent='Không tải được danh sách Patch: '+e.message;}
+}
 async function loadOfficialIPA(){
   try{
     const j=await api('/admin/api/official-ipa');
@@ -1971,6 +2025,7 @@ async function loadOfficialIPA(){
       option.textContent=ipa.file_name+' · '+new Date(Number(ipa.created_at)*1000).toLocaleString();
       select.append(option);
     }
+    const reuseIPA=document.getElementById('pReuseIPA');if(reuseIPA){const prev=reuseIPA.value;reuseIPA.replaceChildren();approved.forEach(ipa=>reuseIPA.add(new Option(ipa.file_name,ipa.id)));if(approved.some(x=>x.id===prev))reuseIPA.value=prev;}
     el.replaceChildren();
     for(const p of approved){
       const div=document.createElement('div');div.className='item';
@@ -2140,6 +2195,7 @@ window.loadLicenses=loadLicenses;
 window.renderDevices=renderDevices;
 window.loadPatches=loadPatches;
 window.uploadPatch=uploadPatch;
+window.assignExistingPatch=assignExistingPatch;
 window.loadOfficialIPA=loadOfficialIPA;
 window.uploadOfficialIPA=uploadOfficialIPA;
 window.disableOfficialIPA=disableOfficialIPA;
@@ -2147,10 +2203,10 @@ window.deleteSelectedOfficialIPA=deleteSelectedOfficialIPA;
 window.setAllOfficialIPAChecks=setAllOfficialIPAChecks;
 let themeOrder=['status','launch','clean','footer'];
 const themeLabels={status:'Trạng thái thiết bị',launch:'Mở game',clean:'Dọn dẹp bộ nhớ',footer:'Trạng thái hệ thống'};
-function readThemeConfig(){return {title:document.getElementById('themeTitle').value,subtitle:document.getElementById('themeSubtitle').value,backgroundURL:document.getElementById('themeBackground').value,accent:document.getElementById('themeAccent').value,overlay:Number(document.getElementById('themeOverlay').value),cardOpacity:Number(document.getElementById('themeCardOpacity').value),tabHome:document.getElementById('themeTabHome').value,tabFeatures:document.getElementById('themeTabFeatures').value,tabSettings:document.getElementById('themeTabSettings').value,order:themeOrder.slice()};}
-function fillThemeConfig(t){t=t||{};document.getElementById('themeTitle').value=t.title||'TIENDAT';document.getElementById('themeSubtitle').value=t.subtitle||'PATCH CONTROL CENTER';document.getElementById('themeBackground').value=t.backgroundURL||'';document.getElementById('themeAccent').value=t.accent||'#ffffff';document.getElementById('themeOverlay').value=t.overlay===undefined?0.2:t.overlay;document.getElementById('themeCardOpacity').value=t.cardOpacity===undefined?0.1:t.cardOpacity;document.getElementById('themeTabHome').value=t.tabHome||'Trang chủ';document.getElementById('themeTabFeatures').value=t.tabFeatures||'Tính năng';document.getElementById('themeTabSettings').value=t.tabSettings||'Cài đặt';themeOrder=Array.isArray(t.order)?t.order.filter(k=>themeLabels[k]):['status','launch','clean','footer'];renderThemeOrder();previewTheme();}
+function readThemeConfig(){const patchNames={};document.querySelectorAll('[data-theme-patch-id]').forEach(el=>{const value=el.value.trim();if(value)patchNames[el.dataset.themePatchId]=value;});return {title:document.getElementById('themeTitle').value,subtitle:document.getElementById('themeSubtitle').value,backgroundURL:document.getElementById('themeBackground').value,accent:document.getElementById('themeAccent').value,overlay:Number(document.getElementById('themeOverlay').value),cardOpacity:Number(document.getElementById('themeCardOpacity').value),tabHome:document.getElementById('themeTabHome').value,tabFeatures:document.getElementById('themeTabFeatures').value,tabSettings:document.getElementById('themeTabSettings').value,patchTitle:document.getElementById('themePatchTitle').value,patchNames,order:themeOrder.slice()};}
+function fillThemeConfig(t){t=t||{};document.getElementById('themeTitle').value=t.title||'TIENDAT';document.getElementById('themeSubtitle').value=t.subtitle||'PATCH CONTROL CENTER';document.getElementById('themeBackground').value=t.backgroundURL||'';document.getElementById('themeAccent').value=t.accent||'#ffffff';document.getElementById('themeOverlay').value=t.overlay===undefined?0.2:t.overlay;document.getElementById('themeCardOpacity').value=t.cardOpacity===undefined?0.1:t.cardOpacity;document.getElementById('themeTabHome').value=t.tabHome||'Trang chủ';document.getElementById('themeTabFeatures').value=t.tabFeatures||'Tính năng';document.getElementById('themeTabSettings').value=t.tabSettings||'Cài đặt';document.getElementById('themePatchTitle').value=t.patchTitle||'PATCH';themeOrder=Array.isArray(t.order)?t.order.filter(k=>themeLabels[k]):['status','launch','clean','footer'];renderThemeOrder();renderThemePatchNames(t.patchNames||{});previewTheme();}
 function renderThemeOrder(){const box=document.getElementById('themeComponents');box.replaceChildren();themeOrder.forEach((key,index)=>{const el=document.createElement('div');el.textContent='☰  '+themeLabels[key]+'  ·  '+(index+1);el.draggable=true;el.dataset.key=key;el.style.cssText='padding:12px;margin:6px 0;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;cursor:grab';el.addEventListener('dragstart',()=>el.style.opacity='.4');el.addEventListener('dragend',()=>el.style.opacity='1');el.addEventListener('dragover',e=>e.preventDefault());el.addEventListener('drop',e=>{e.preventDefault();const moving=box.querySelector('[style*=opacity]');if(!moving||moving===el)return;const from=themeOrder.indexOf(moving.dataset.key),to=themeOrder.indexOf(key);themeOrder.splice(from,1);themeOrder.splice(to,0,moving.dataset.key);renderThemeOrder();previewTheme();});box.appendChild(el);});}
-function previewTheme(){const t=readThemeConfig();const p=document.getElementById('themePreview');if(!p)return;document.getElementById('previewTitle').textContent=t.title;document.getElementById('previewSubtitle').textContent=t.subtitle;document.getElementById('previewTabs').textContent=t.tabHome+'　'+t.tabFeatures+'　'+t.tabSettings;p.style.backgroundImage=t.backgroundURL?'linear-gradient(rgba(0,0,0,'+t.overlay+'),rgba(0,0,0,'+t.overlay+')),url('+JSON.stringify(t.backgroundURL)+')':'linear-gradient(#18202c,#050505)';p.style.borderColor=t.accent;document.getElementById('previewCards').style.background='rgba(255,255,255,'+t.cardOpacity+')';const patch=document.getElementById('previewPatch');patch.style.background='rgba(255,255,255,'+t.cardOpacity+')';patch.style.borderColor=t.accent;patch.querySelectorAll('div').forEach(el=>el.style.background='rgba(255,255,255,'+t.cardOpacity+')');patch.querySelector('b').style.color=t.accent;}
+function previewTheme(){const t=readThemeConfig();const p=document.getElementById('themePreview');if(!p)return;document.getElementById('previewTitle').textContent=t.title;document.getElementById('previewSubtitle').textContent=t.subtitle;document.getElementById('previewTabs').textContent=t.tabHome+'　'+t.tabFeatures+'　'+t.tabSettings;p.style.backgroundImage=t.backgroundURL?'linear-gradient(rgba(0,0,0,'+t.overlay+'),rgba(0,0,0,'+t.overlay+')),url('+JSON.stringify(t.backgroundURL)+')':'linear-gradient(#18202c,#050505)';p.style.borderColor=t.accent;document.getElementById('previewCards').style.background='rgba(255,255,255,'+t.cardOpacity+')';const patch=document.getElementById('previewPatch');patch.style.background='rgba(255,255,255,'+t.cardOpacity+')';patch.style.borderColor=t.accent;patch.querySelectorAll('div').forEach(el=>el.style.background='rgba(255,255,255,'+t.cardOpacity+')');patch.querySelector('b').textContent=(t.patchTitle||'PATCH')+' · AIM';patch.querySelector('b').style.color=t.accent;}
 function setThemeEditorMode(mode){document.getElementById('themeDesignPanel').classList.toggle('hidden',mode!=='design');document.getElementById('themeStylePanel').classList.toggle('hidden',mode!=='style');}
 async function loadTheme(){try{const j=await api('/admin/api/theme');fillThemeConfig(j.draft||j.published||{});document.getElementById('themeStatus').textContent=j.hasDraft?'Có bản nháp':'Đã tải cấu hình';}catch(e){document.getElementById('themeStatus').textContent='Lỗi tải: '+e.message;}}
 async function saveTheme(publish){try{const t=readThemeConfig();if(t.backgroundURL&&!t.backgroundURL.toLowerCase().startsWith('https://'))throw Error('Ảnh nền phải dùng HTTPS');const j=await api('/admin/api/theme','POST',{action:publish?'publish':'draft',theme:t});document.getElementById('themeStatus').textContent=publish?'Đã xuất bản phiên bản '+j.publishedVersion:'Đã lưu bản nháp';alert(publish?'Đã xuất bản giao diện.':'Đã lưu bản nháp.');}catch(e){alert('Lỗi: '+e.message);}}
@@ -2274,6 +2330,8 @@ async function handle(req, env) {
         tabHome:String(t.tabHome || "Trang chủ").slice(0,20),
         tabFeatures:String(t.tabFeatures || "Tính năng").slice(0,20),
         tabSettings:String(t.tabSettings || "Cài đặt").slice(0,20),
+        patchTitle:String(t.patchTitle || "PATCH").slice(0,40),
+        patchNames:Object.fromEntries(Object.entries(t.patchNames && typeof t.patchNames === "object" ? t.patchNames : {}).filter(([id,value]) => /^[0-9a-f-]{36}$/i.test(id) && typeof value === "string" && value.trim()).slice(0,200).map(([id,value]) => [id,value.trim().slice(0,120)])),
         order:Array.isArray(t.order) ? t.order.filter(x => ["status","launch","clean","footer"].includes(x)).slice(0,4) : ["status","launch","clean","footer"]
       };
       if (clean.backgroundURL && !clean.backgroundURL.toLowerCase().startsWith("https://")) return json({error:"background_must_be_https"},400);
@@ -2314,6 +2372,9 @@ async function handle(req, env) {
 
     if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
     if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
+
+    const patchAssign = path.match(/^\\/admin\\/api\\/patches\\/([^/]+)\\/assign$/);
+    if (patchAssign && method === "POST") return adminAssignPatchToIPA(req, env, decodeURIComponent(patchAssign[1]));
 
     const patchToggle = path.match(/^\/admin\/api\/patches\/([^/]+)\/toggle$/);
     if (patchToggle && method === "POST") return adminTogglePatch(req, env, decodeURIComponent(patchToggle[1]));
