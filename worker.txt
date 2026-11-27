@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -196,8 +196,8 @@ function validBuildHash(v) {
 async function officialBuildForHash(env, hash) {
   if (!validBuildHash(hash)) return null;
   return env.DB.prepare(
-    "SELECT id,file_name,info_plist_sha256 FROM official_ipa_builds WHERE info_plist_sha256=? AND active=1 ORDER BY created_at DESC LIMIT 1"
-  ).bind(hash).first();
+    "SELECT id,file_name,info_plist_sha256,build_id_sha256 FROM official_ipa_builds WHERE (info_plist_sha256=? OR build_id_sha256=?) AND active=1 ORDER BY created_at DESC LIMIT 1"
+  ).bind(hash, hash).first();
 }
 
 async function isOfficialBuild(env, hash) {
@@ -444,8 +444,13 @@ async function ensurePatchSchema(env) {
 
 
 async function ensureOfficialIPASchema(env) {
-  await env.DB.prepare("CREATE TABLE IF NOT EXISTS official_ipa_builds (id TEXT PRIMARY KEY, file_name TEXT NOT NULL, info_plist_path TEXT NOT NULL, info_plist_sha256 TEXT NOT NULL, info_plist_size INTEGER NOT NULL, ipa_size INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS official_ipa_builds (id TEXT PRIMARY KEY, file_name TEXT NOT NULL, info_plist_path TEXT NOT NULL, info_plist_sha256 TEXT NOT NULL, build_id_sha256 TEXT, info_plist_size INTEGER NOT NULL, ipa_size INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL)").run();
+  const columns = await env.DB.prepare("PRAGMA table_info(official_ipa_builds)").all();
+  if (!(columns.results || []).some(c => c.name === "build_id_sha256")) {
+    await env.DB.prepare("ALTER TABLE official_ipa_builds ADD COLUMN build_id_sha256 TEXT").run();
+  }
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_official_ipa_active ON official_ipa_builds(active, created_at)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_official_ipa_build_id ON official_ipa_builds(build_id_sha256, active)").run();
 }
 
 async function ensureAllSchemas(env) {
@@ -954,7 +959,7 @@ async function downloadPatch(req, env) {
 
 
 async function adminGetOfficialIPA(env) {
-  const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 50").all();
+  const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,build_id_sha256,info_plist_size,ipa_size,active,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 50").all();
   const approved = results.filter(x => Number(x.active) === 1);
   return json({ officialIPA: approved[0] || null, officialIPAs: approved, history: results });
 }
@@ -975,19 +980,24 @@ async function adminUploadOfficialIPA(req, env) {
     return json({ error: "ipa_parse_failed", detail: String(e?.message || e) }, 422);
   }
   const digest = await sha256(info.bytes);
+  // The build ID is stored as a prefixed ASCII value so it survives both XML
+  // and binary plist serialization, including ordinary code re-signing.
+  const plistText = new TextDecoder("latin1").decode(info.bytes);
+  const buildIdMatch = plistText.match(/TIENDAT-OFFICIAL-BUILD-ID:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  const buildIdHash = buildIdMatch ? await sha256(buildIdMatch[1].toLowerCase()) : null;
   const existing = await env.DB.prepare(
-    "SELECT id FROM official_ipa_builds WHERE info_plist_sha256=? AND active=1 ORDER BY created_at DESC LIMIT 1"
-  ).bind(digest).first();
+    "SELECT id FROM official_ipa_builds WHERE active=1 AND (info_plist_sha256=? OR (? IS NOT NULL AND build_id_sha256=?)) ORDER BY created_at DESC LIMIT 1"
+  ).bind(digest, buildIdHash, buildIdHash).first();
   if (existing) {
     await env.DB.prepare(
-      "UPDATE official_ipa_builds SET file_name=?,info_plist_path=?,info_plist_size=?,ipa_size=?,created_at=? WHERE id=?"
-    ).bind(fileName, info.path, info.bytes.byteLength, bytes.byteLength, now(), existing.id).run();
-    return json({ ok: true, id: existing.id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength, alreadyApproved: true });
+      "UPDATE official_ipa_builds SET file_name=?,info_plist_path=?,info_plist_sha256=?,build_id_sha256=COALESCE(?,build_id_sha256),info_plist_size=?,ipa_size=?,created_at=? WHERE id=?"
+    ).bind(fileName, info.path, digest, buildIdHash, info.bytes.byteLength, bytes.byteLength, now(), existing.id).run();
+    return json({ ok: true, id: existing.id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, buildIdSHA256: buildIdHash, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength, alreadyApproved: true });
   }
   const id = uuid();
-  await env.DB.prepare("INSERT INTO official_ipa_builds(id,file_name,info_plist_path,info_plist_sha256,info_plist_size,ipa_size,active,created_at) VALUES(?,?,?,?,?,?,1,?)")
-    .bind(id, fileName, info.path, digest, info.bytes.byteLength, bytes.byteLength, now()).run();
-  return json({ ok: true, id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength });
+  await env.DB.prepare("INSERT INTO official_ipa_builds(id,file_name,info_plist_path,info_plist_sha256,build_id_sha256,info_plist_size,ipa_size,active,created_at) VALUES(?,?,?,?,?,?,?,1,?)")
+    .bind(id, fileName, info.path, digest, buildIdHash, info.bytes.byteLength, bytes.byteLength, now()).run();
+  return json({ ok: true, id, fileName, infoPlistPath: info.path, infoPlistSHA256: digest, buildIdSHA256: buildIdHash, infoPlistSize: info.bytes.byteLength, ipaSize: bytes.byteLength });
 }
 
 async function adminDisableOfficialIPA(env) {
@@ -1839,7 +1849,7 @@ async function loadOfficialIPA(){
       const div=document.createElement('div');div.className='item';
       div.innerHTML='<div class="item-title">'+esc(p.file_name)+' <span class="pill active">ĐÃ DUYỆT</span></div>'+
         '<p class="small">Info.plist: '+esc(p.info_plist_path)+'</p>'+
-        '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+
+        '<p class="small">SHA-256 Info.plist: <code>'+esc(p.info_plist_sha256)+'</code></p>'+\n        (p.build_id_sha256?'<p class="small">SHA-256 OfficialBuildID: <code>'+esc(p.build_id_sha256)+'</code></p>':'')+
         '<p class="small">IPA: '+esc(bytes(p.ipa_size))+' · Info.plist: '+esc(bytes(p.info_plist_size))+' · '+esc(date(p.created_at))+'</p>';
       el.append(div);
     }
