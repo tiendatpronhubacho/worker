@@ -1983,6 +1983,14 @@ async function uploadPatch(){
     await loadPatches();
   }catch(e){status.textContent='Lỗi upload: '+e.message;}
 }
+// Expose handlers explicitly for HTML inline onclick/onchange/oninput attributes.
+Object.assign(window, {
+  login, logout, showTab, setServerMode, loadServerState,
+  createLicense, loadAll, reencryptAll, scheduleLicenseSearch,
+  loadLicenses, renderDevices, loadPatches, uploadPatch,
+  loadOfficialIPA, uploadOfficialIPA, disableOfficialIPA, copyNewKey
+});
+
 try{showTab(sessionStorage.getItem('ipa_admin_tab')||'system');}catch{showTab('system');}
 if(token)login();
 </script>
