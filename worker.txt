@@ -1914,7 +1914,7 @@ async function extractIPAInfoPlistInBrowser(file){
     const extraLen=cv.getUint16(cursor+30,true),commentLen=cv.getUint16(cursor+32,true);
     const localOffset=cv.getUint32(cursor+42,true);
     const name=decoder.decode(central.subarray(cursor+46,cursor+46+nameLen));
-    if(/^Payload\/[^/]+\.app\/Info\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
+    if(/^Payload\\/[^/]+\\.app\\/Info\\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
     cursor+=46+nameLen+extraLen+commentLen;
   }
   if(!found)throw Error('Không tìm thấy Info.plist trong IPA.');
