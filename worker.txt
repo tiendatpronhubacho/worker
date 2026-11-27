@@ -1644,6 +1644,7 @@ async function login(){
     await loadServerState();
     await loadPatches();
     await loadOfficialIPA();
+    await loadTheme();
   }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
 }
 window.__adminDoLogin=login;
@@ -2091,9 +2092,20 @@ window.uploadOfficialIPA=uploadOfficialIPA;
 window.disableOfficialIPA=disableOfficialIPA;
 window.deleteSelectedOfficialIPA=deleteSelectedOfficialIPA;
 window.setAllOfficialIPAChecks=setAllOfficialIPAChecks;
+let themeOrder=['status','launch','clean','footer'];
+const themeLabels={status:'Trạng thái thiết bị',launch:'Mở game',clean:'Dọn dẹp bộ nhớ',footer:'Trạng thái hệ thống'};
+function readThemeConfig(){return {title:document.getElementById('themeTitle').value,subtitle:document.getElementById('themeSubtitle').value,backgroundURL:document.getElementById('themeBackground').value,accent:document.getElementById('themeAccent').value,overlay:Number(document.getElementById('themeOverlay').value),cardOpacity:Number(document.getElementById('themeCardOpacity').value),tabHome:document.getElementById('themeTabHome').value,tabFeatures:document.getElementById('themeTabFeatures').value,tabSettings:document.getElementById('themeTabSettings').value,order:themeOrder.slice()};}
+function fillThemeConfig(t){t=t||{};document.getElementById('themeTitle').value=t.title||'TIENDAT';document.getElementById('themeSubtitle').value=t.subtitle||'PATCH CONTROL CENTER';document.getElementById('themeBackground').value=t.backgroundURL||'';document.getElementById('themeAccent').value=t.accent||'#ffffff';document.getElementById('themeOverlay').value=t.overlay===undefined?0.2:t.overlay;document.getElementById('themeCardOpacity').value=t.cardOpacity===undefined?0.1:t.cardOpacity;document.getElementById('themeTabHome').value=t.tabHome||'Trang chủ';document.getElementById('themeTabFeatures').value=t.tabFeatures||'Tính năng';document.getElementById('themeTabSettings').value=t.tabSettings||'Cài đặt';themeOrder=Array.isArray(t.order)?t.order.filter(k=>themeLabels[k]):['status','launch','clean','footer'];renderThemeOrder();previewTheme();}
+function renderThemeOrder(){const box=document.getElementById('themeComponents');box.replaceChildren();themeOrder.forEach((key,index)=>{const el=document.createElement('div');el.textContent='☰  '+themeLabels[key]+'  ·  '+(index+1);el.draggable=true;el.dataset.key=key;el.style.cssText='padding:12px;margin:6px 0;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;cursor:grab';el.addEventListener('dragstart',()=>el.style.opacity='.4');el.addEventListener('dragend',()=>el.style.opacity='1');el.addEventListener('dragover',e=>e.preventDefault());el.addEventListener('drop',e=>{e.preventDefault();const moving=box.querySelector('[style*=opacity]');if(!moving||moving===el)return;const from=themeOrder.indexOf(moving.dataset.key),to=themeOrder.indexOf(key);themeOrder.splice(from,1);themeOrder.splice(to,0,moving.dataset.key);renderThemeOrder();previewTheme();});box.appendChild(el);});}
+function previewTheme(){const t=readThemeConfig();const p=document.getElementById('themePreview');if(!p)return;document.getElementById('previewTitle').textContent=t.title;document.getElementById('previewSubtitle').textContent=t.subtitle;document.getElementById('previewTabs').textContent=t.tabHome+'　'+t.tabFeatures+'　'+t.tabSettings;p.style.backgroundImage=t.backgroundURL?'linear-gradient(rgba(0,0,0,'+t.overlay+'),rgba(0,0,0,'+t.overlay+')),url('+JSON.stringify(t.backgroundURL)+')':'linear-gradient(#18202c,#050505)';p.style.borderColor=t.accent;document.getElementById('previewCards').style.opacity=String(1-t.cardOpacity/2);}
+function setThemeEditorMode(mode){document.getElementById('themeDesignPanel').classList.toggle('hidden',mode!=='design');document.getElementById('themeStylePanel').classList.toggle('hidden',mode!=='style');}
+async function loadTheme(){try{const j=await api('/admin/api/theme');fillThemeConfig(j.draft||j.published||{});document.getElementById('themeStatus').textContent=j.hasDraft?'Có bản nháp':'Đã tải cấu hình';}catch(e){document.getElementById('themeStatus').textContent='Lỗi tải: '+e.message;}}
+async function saveTheme(publish){try{const t=readThemeConfig();if(t.backgroundURL&&!t.backgroundURL.toLowerCase().startsWith('https://'))throw Error('Ảnh nền phải dùng HTTPS');const j=await api('/admin/api/theme','POST',{action:publish?'publish':'draft',theme:t});document.getElementById('themeStatus').textContent=publish?'Đã xuất bản phiên bản '+j.publishedVersion:'Đã lưu bản nháp';alert(publish?'Đã xuất bản giao diện.':'Đã lưu bản nháp.');}catch(e){alert('Lỗi: '+e.message);}}
+window.loadTheme=loadTheme;window.saveTheme=saveTheme;window.previewTheme=previewTheme;window.setThemeEditorMode=setThemeEditorMode;
 window.copyNewKey=copyNewKey;
 
 try{showTab(sessionStorage.getItem('ipa_admin_tab')||'system');}catch{showTab('system');}
+setThemeEditorMode('design');
 if(token)login();
 </script>
 </body>
