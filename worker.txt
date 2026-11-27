@@ -421,6 +421,9 @@ async function ensurePatchSchema(env) {
   if (!(patchColumns.results || []).some(c => c.name === "official_ipa_id")) {
     await env.DB.prepare("ALTER TABLE patches ADD COLUMN official_ipa_id TEXT").run();
   }
+  if (!(patchColumns.results || []).some(c => c.name === "category")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN category TEXT NOT NULL DEFAULT 'legacy'").run();
+  }
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS idx_patches_active ON patches(active, target, channel)"
   ).run();
@@ -823,7 +826,7 @@ async function listPatches(req, env) {
   const official = await officialBuildForHash(env, buildHash);
   if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
   const { results } = await env.DB.prepare(
-    "SELECT id,name,version,channel,target,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (official_ipa_id IS NULL OR official_ipa_id=?) ORDER BY created_at DESC LIMIT 50"
+    "SELECT id,name,version,channel,target,category,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (official_ipa_id IS NULL OR official_ipa_id=?) ORDER BY created_at DESC LIMIT 50"
   ).bind(target, channel, official.id).all();
   return json({ ok: true, patches: results });
 }
@@ -1045,6 +1048,7 @@ async function adminUploadPatch(req, env) {
   const version = (url.searchParams.get("version") || "").trim().slice(0, 40);
   const channel = (url.searchParams.get("channel") || "stable").trim();
   const target = (url.searchParams.get("target") || "3106").trim();
+  const category = (url.searchParams.get("category") || "mod").trim().toLowerCase();
   const notes = (url.searchParams.get("notes") || "").slice(0, 500);
   const filename = (url.searchParams.get("filename") || "").trim();
   const officialIPAId = (url.searchParams.get("officialIPAId") || "").trim();
@@ -1055,6 +1059,7 @@ async function adminUploadPatch(req, env) {
   if (!selectedIPA) return json({ error: "selected_official_ipa_not_approved" }, 400);
   if (!["stable", "beta", "dev"].includes(channel)) return json({ error: "invalid_channel" }, 400);
   if (!["3105", "3106"].includes(target)) return json({ error: "invalid_target" }, 400);
+  if (!["aim", "mod", "location"].includes(category)) return json({ error: "invalid_category" }, 400);
   if (!/\.(3105|3106)$/i.test(filename)) return json({ error: "filename_must_end_3105_or_3106" }, 400);
 
   // Exact patch name is the identity. Re-uploading the same name updates the
@@ -1101,16 +1106,16 @@ async function adminUploadPatch(req, env) {
   try {
     if (existing) {
       await env.DB.prepare(
-        "UPDATE patches SET name=?,version=?,channel=?,target=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
+        "UPDATE patches SET name=?,version=?,channel=?,target=?,category=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
       ).bind(
-        name, version, channel, target, tag, asset.id, asset.name,
+        name, version, channel, target, category, tag, asset.id, asset.name,
         bytes.byteLength, digest, notes, officialIPAId, now(), id
       ).run();
     } else {
       await env.DB.prepare(
-        "INSERT INTO patches(id,name,version,channel,target,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
+        "INSERT INTO patches(id,name,version,channel,target,category,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
       ).bind(
-        id, name, version, channel, target, tag, asset.id, asset.name,
+        id, name, version, channel, target, category, tag, asset.id, asset.name,
         bytes.byteLength, digest, notes, officialIPAId, now()
       ).run();
     }
@@ -1509,6 +1514,11 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <div class="row">
     <input id="pName" placeholder="Tên Patch" style="flex:2;min-width:180px">
     <input id="pVersion" placeholder="Phiên bản (vd 1.0.3)" style="width:150px">
+    <select id="pCategory">
+      <option value="aim">AIM</option>
+      <option value="mod" selected>MOD</option>
+      <option value="location">ĐỊNH VỊ</option>
+    </select>
     <select id="pChannel">
       <option value="stable">stable</option>
       <option value="beta">beta</option>
@@ -1867,7 +1877,7 @@ async function loadPatches(){
       div.innerHTML=
         '<div class="item-head"><div><div class="item-title">'+esc(p.name)+' — v'+esc(p.version)+'</div>'+
         '<span class="pill '+(p.active?'active':'blocked')+'">'+(p.active?'ĐANG BẬT':'ĐÃ TẮT')+'</span> '+
-        '<span class="pill">'+esc(p.channel)+'</span> <span class="pill">target '+esc(p.target)+'</span></div>'+
+        '<span class="pill">'+esc(p.channel)+'</span> <span class="pill">target '+esc(p.target)+'</span> <span class="pill">'+esc(({aim:'AIM',mod:'MOD',location:'ĐỊNH VỊ',legacy:'Tự phân loại'})[p.category]||p.category||'Tự phân loại')+'</span></div>'+
         '<div class="small">'+esc(new Date(Number(p.created_at)*1000).toLocaleString())+'</div></div>'+
         '<p class="small">Asset: '+esc(p.asset_name)+' · '+esc(bytes(p.size_bytes))+'</p>'+
         '<p class="small">IPA áp dụng: '+esc(p.official_ipa_file_name||"Tất cả IPA đã duyệt (Patch cũ)")+'</p>'+
@@ -2030,6 +2040,7 @@ async function uploadPatch(){
   const version=document.getElementById('pVersion').value.trim();
   const channel=document.getElementById('pChannel').value;
   const target=document.getElementById('pTarget').value;
+  const category=document.getElementById('pCategory').value;
   const notes=document.getElementById('pNotes').value.trim();
   const officialIPAId=document.getElementById('pOfficialIPA').value;
   if(!officialIPAId){alert('Hãy duyệt IPA trước và chọn IPA áp dụng cho Patch.');return;}
@@ -2037,7 +2048,7 @@ async function uploadPatch(){
   if(!/\.(3105|3106)$/i.test(f.name)){alert('File phải có đuôi .3105 hoặc .3106');return;}
   if(!name||!version){alert('Nhập tên và phiên bản');return;}
   if(f.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
-  const qs=new URLSearchParams({name,version,channel,target,notes,filename:f.name,officialIPAId});
+  const qs=new URLSearchParams({name,version,channel,target,category,notes,filename:f.name,officialIPAId});
   const status=document.getElementById('pUploadStatus');
   status.textContent='Đang upload '+f.name+' ('+bytes(f.size)+')...';
   try{
