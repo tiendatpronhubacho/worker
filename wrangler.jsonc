@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ipa-device-server",
+  "main": "./worker.js",
+  "compatibility_date": "2026-11-27",
+  "keep_vars": true,
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ipa-device-db",
+      "database_id": "cdf7e756-ce9e-4922-a145-03acaf01362b"
+    }
+  ]
+}
