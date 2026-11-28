@@ -2662,8 +2662,6 @@ function previewTheme(){
  if(type==='video'&&raw){video.src=raw;video.classList.remove('hidden');video.play().catch(()=>{});p.style.backgroundImage='linear-gradient(rgba('+overlayRGB+','+overlay+'),rgba('+overlayRGB+','+overlay+'))';}
  else{video.pause();video.removeAttribute('src');video.load();video.classList.add('hidden');p.style.backgroundImage=raw?'linear-gradient(rgba('+overlayRGB+','+overlay+'),rgba('+overlayRGB+','+overlay+')),url('+JSON.stringify(raw)+')':'linear-gradient('+ (t.backgroundColor||'#18202c') +','+(t.backgroundColor||'#050505')+')';}
  p.style.backgroundSize='cover';p.style.backgroundPosition='center';
- document.getElementById('previewTitle').textContent=t.title||'TIENDAT';
- document.getElementById('previewSubtitle').textContent=t.subtitle||'PATCH CONTROL CENTER';
  const tabNames=[t.tabHome||'Trang chủ',t.tabFeatures||'Tính năng',t.tabSettings||'Cài đặt'];
  document.getElementById('previewTabs').style.cssText='padding:10px 2px;text-align:center;background:'+(t.tabBarColor||t.backgroundColor||'#000000')+';border-top:1px solid '+(t.tabBarBorderColor||border)+';color:'+text+';font-size:10px';
  document.getElementById('previewTabs').textContent=tabNames.map((name,i)=>(i===themePreviewPage?'● ':'')+name).join('　');
