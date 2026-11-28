@@ -656,7 +656,7 @@ async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
   if (row.consumed_at !== null && row.consumed_at !== undefined) return "challenge_already_used";
   if (Number(row.expires_at) < now()) return "challenge_expired";
 
-  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}\n${b.buildHash}`;
+  const patchBinding = action === "patch_apply" && typeof b.patchId === "string" && b.patchId.length > 0\n    ? `\\n${b.patchId}` : "";\n  const message = `${b.challenge}\\n${action}\\n${b.deviceId}\\n${b.licenseKey}\\n${b.buildHash}${patchBinding}`;
   let verified = false;
   try {
     const key = await crypto.subtle.importKey("raw", keyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
@@ -1253,7 +1253,8 @@ async function adminDeletePatch(env, patchId) {
 
 async function authorizePatchApply(req, env) {
   const b = await body(req);
-  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey)) {
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) ||
+      (b.patchId !== undefined && (typeof b.patchId !== "string" || !b.patchId.trim() || b.patchId.length > 128))) {
     return json({ ok: false, error: "invalid_request" }, 400);
   }
   const keyHash = await sha256(b.licenseKey);
@@ -1269,11 +1270,27 @@ async function authorizePatchApply(req, env) {
   if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
   if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
 
+  let authorizedPatch = null;
+  if (b.patchId !== undefined) {
+    const official = await officialBuildForHash(env, b.buildHash);
+    if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
+    const ipaUnavailable = officialIPAModeError(official);
+    if (ipaUnavailable) return json(ipaUnavailable, 503);
+    authorizedPatch = await env.DB.prepare(`
+      SELECT id FROM patches
+      WHERE id=? AND active=1 AND (
+        EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?)
+        OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)
+      )
+    `).bind(b.patchId, official.id).first();
+    if (!authorizedPatch) return json({ ok: false, error: "patch_not_enabled_for_ipa" }, 403);
+  }
+
   const challengeError = await consumeAndVerifyChallenge(env, b, "patch_apply", row.public_key);
   if (challengeError) return json({ ok: false, error: challengeError }, 403);
 
   await env.DB.prepare("UPDATE devices SET last_seen=? WHERE id=?").bind(now(), b.deviceId).run();
-  return json({ ok: true, status: "active", action: "patch_apply", expiresAt: row.expires_at });
+  return json({ ok: true, status: "active", action: "patch_apply", patchId: authorizedPatch?.id || null, expiresAt: row.expires_at });
 }
 
 // ---------- Admin: license endpoints ----------
