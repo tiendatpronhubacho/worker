@@ -1626,9 +1626,10 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <button onclick="uploadPatch()">Upload lên GitHub</button>
   </div>
   <div class="small">Chọn IPA đã duyệt mà Patch này được phép hoạt động. Giới hạn file: 95 MB (giới hạn body của Cloudflare Workers).</div>
-  <h3>Dùng lại Patch đã upload</h3>
-  <div class="row"><select id="pReusePatch" style="flex:2;min-width:220px"><option value="">Đang tải Patch...</option></select><select id="pReuseIPA" style="flex:2;min-width:220px"><option value="">Chọn IPA mới</option></select><button onclick="assignExistingPatch()">Gán Patch đã chọn</button></div>
-  <div class="small">Dùng lại asset GitHub cho IPA mới, không cần upload lại file.</div>
+  <h3>Chọn Patch đã upload để gán sang IPA khác</h3>
+  <div class="row"><select id="pReuseIPA" style="flex:2;min-width:220px"><option value="">Chọn IPA đích</option></select><button onclick="setAllReusePatches(true)" class="secondary">Chọn tất cả</button><button onclick="setAllReusePatches(false)" class="secondary">Bỏ chọn</button><button onclick="assignExistingPatch()">Gán Patch đã chọn</button></div>
+  <div class="small">Đánh dấu từng Patch muốn dùng trên IPA đích. Có thể chọn nhiều Patch; file GitHub được dùng lại, không upload lại.</div>
+  <div id="pReusePatchList" class="item-list"><div class="small">Đang tải danh sách Patch...</div></div>
   <div id="pUploadStatus" class="small"></div>
   <h3>Danh sách Patch</h3>
   <div id="patchList" class="muted">Đăng nhập để tải dữ liệu.</div>
@@ -2012,21 +2013,42 @@ async function loadPatches(){
 }
 
 function renderReusePatchOptions(){
-  const select=document.getElementById('pReusePatch');if(!select)return;
-  const previous=select.value;select.replaceChildren();
+  const box=document.getElementById('pReusePatchList');if(!box)return;
   const rows=(window.adminPatchRows||[]).filter(p=>p.active);
-  if(!rows.length){select.add(new Option('Chưa có Patch đã upload',''));return;}
-  rows.forEach(p=>select.add(new Option(p.name+' · v'+p.version+' · '+p.target,p.id)));
-  if(rows.some(p=>p.id===previous))select.value=previous;
+  box.replaceChildren();
+  if(!rows.length){box.textContent='Chưa có Patch đang bật để gán.';return;}
+  const assignedNames=new Map((window.adminOfficialIPAs||[]).map(x=>[x.id,x.file_name]));
+  rows.forEach(p=>{
+    const label=document.createElement('label');
+    label.style.cssText='display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid var(--border,#333);border-radius:10px;margin:7px 0;cursor:pointer';
+    const input=document.createElement('input');input.type='checkbox';input.className='reuse-patch-check';input.value=p.id;input.style.marginTop='3px';
+    const info=document.createElement('span');info.style.flex='1';
+    const targets=String(p.assigned_ipa_ids||'').split(',').filter(Boolean).map(id=>assignedNames.get(id)||'IPA không còn hoạt động');
+    info.innerHTML='<strong>'+esc(p.name)+' · v'+esc(p.version)+'</strong><div class="small">Target '+esc(p.target)+' · '+esc(p.channel)+' · '+esc(({aim:'AIM',mod:'MOD',location:'ĐỊNH VỊ',legacy:'Tự phân loại'})[p.category]||p.category||'Tự phân loại')+'</div><div class="small">Đang gán: '+esc(targets.length?targets.join(', '):'Chưa gán IPA cụ thể (Patch cũ)')+'</div>';
+    label.append(input,info);box.append(label);
+  });
+}
+function setAllReusePatches(checked){
+  document.querySelectorAll('#pReusePatchList .reuse-patch-check').forEach(el=>{el.checked=checked;});
 }
 async function assignExistingPatch(){
-  const patchId=document.getElementById('pReusePatch').value,officialIPAId=document.getElementById('pReuseIPA').value;
-  if(!patchId||!officialIPAId){alert('Chọn Patch cũ và IPA mới.');return;}
-  const p=(window.adminPatchRows||[]).find(x=>x.id===patchId);
-  if(!confirm('Gán Patch “'+(p?.name||'')+'” cho IPA mới? Không upload lại file.'))return;
-  const status=document.getElementById('pUploadStatus');status.textContent='Đang gán Patch...';
-  try{await api('/admin/api/patches/'+encodeURIComponent(patchId)+'/assign','POST',{officialIPAId});status.textContent='Đã gán Patch cũ cho IPA mới.';await loadPatches();}
-  catch(e){status.textContent='Lỗi gán Patch: '+e.message;}
+  const officialIPAId=document.getElementById('pReuseIPA').value;
+  const patchIds=Array.from(document.querySelectorAll('#pReusePatchList .reuse-patch-check:checked')).map(el=>el.value);
+  if(!officialIPAId){alert('Chọn IPA đích trước.');return;}
+  if(!patchIds.length){alert('Chọn ít nhất một Patch muốn gán.');return;}
+  const ipa=(window.adminOfficialIPAs||[]).find(x=>x.id===officialIPAId);
+  const names=patchIds.map(id=>(window.adminPatchRows||[]).find(p=>p.id===id)?.name||id);
+  if(!confirm('Gán '+patchIds.length+' Patch đã chọn cho IPA “'+(ipa?.file_name||'mới')+'”? Các IPA đang được gán trước đó vẫn được giữ nguyên.'))return;
+  const status=document.getElementById('pUploadStatus');status.textContent='Đang gán '+patchIds.length+' Patch...';
+  let success=0,failed=[];
+  for(const patchId of patchIds){
+    try{await api('/admin/api/patches/'+encodeURIComponent(patchId)+'/assign','POST',{officialIPAId});success++;}
+    catch(e){failed.push((names[patchIds.indexOf(patchId)]||patchId)+': '+e.message);}
+  }
+  status.textContent=failed.length
+    ?'Đã gán '+success+'/'+patchIds.length+' Patch. Lỗi: '+failed.join(' | ')
+    :'Đã gán thành công '+success+' Patch cho '+(ipa?.file_name||'IPA mới')+'.';
+  await loadPatches();
 }
 async function renderThemePatchNames(saved){
   const box=document.getElementById('themePatchNames');if(!box)return;
@@ -2052,7 +2074,8 @@ async function loadOfficialIPA(){
       option.textContent=ipa.file_name+' · '+new Date(Number(ipa.created_at)*1000).toLocaleString();
       select.append(option);
     }
-    const reuseIPA=document.getElementById('pReuseIPA');if(reuseIPA){const prev=reuseIPA.value;reuseIPA.replaceChildren();approved.forEach(ipa=>reuseIPA.add(new Option(ipa.file_name,ipa.id)));if(approved.some(x=>x.id===prev))reuseIPA.value=prev;}
+    window.adminOfficialIPAs=approved;
+    const reuseIPA=document.getElementById('pReuseIPA');if(reuseIPA){const prev=reuseIPA.value;reuseIPA.replaceChildren();reuseIPA.add(new Option('Chọn IPA đích',''));approved.forEach(ipa=>reuseIPA.add(new Option(ipa.file_name,ipa.id)));if(approved.some(x=>x.id===prev))reuseIPA.value=prev;}
     el.replaceChildren();
     for(const p of approved){
       const div=document.createElement('div');div.className='item';
