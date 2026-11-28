@@ -2645,9 +2645,14 @@ function setThemeFeatureScreen(screen,category){themeFeatureScreen=Math.max(0,Ma
 function previewTheme(){
  const t=readThemeConfig(),p=document.getElementById('themePreview');if(!p)return;
  const body=document.getElementById('previewPageBody'),video=document.getElementById('themePreviewVideo');
- const urls=[t.homeBackgroundURL,t.featuresBackgroundURL||t.homeBackgroundURL,t.settingsBackgroundURL||t.homeBackgroundURL];
- const types=[t.homeBackgroundType,t.featuresBackgroundType||t.homeBackgroundType,t.settingsBackgroundType||t.homeBackgroundType];
- const raw=urls[themePreviewPage]||'',type=types[themePreviewPage]||'image';
+ const urls=[t.homeBackgroundURL||t.backgroundURL,t.featuresBackgroundURL||t.homeBackgroundURL||t.backgroundURL,t.settingsBackgroundURL];
+ const types=[t.homeBackgroundType||t.backgroundType,t.featuresBackgroundType||t.homeBackgroundType||t.backgroundType,t.settingsBackgroundType];
+ const builtin=[
+  'https://raw.githubusercontent.com/tiendatpronhubacho/Top1-Make/main/ThreeOneOSSix/Assets.xcassets/background_home.imageset/background_home.jpg',
+  'https://raw.githubusercontent.com/tiendatpronhubacho/Top1-Make/main/ThreeOneOSSix/Assets.xcassets/background_features.imageset/background_features.jpg',
+  'https://raw.githubusercontent.com/tiendatpronhubacho/Top1-Make/main/ThreeOneOSSix/Assets.xcassets/background_settings.imageset/background_settings.jpg'
+ ];
+ const remoteRaw=urls[themePreviewPage]||'',raw=remoteRaw||builtin[themePreviewPage],type=remoteRaw?(types[themePreviewPage]||'image'):'image';
  const accent=t.accent||'#ffffff',card=t.cardColor||'#ffffff',border=t.cardBorderColor||'#ffffff';
  const text=t.primaryTextColor||'#ffffff',muted=t.secondaryTextColor||'#b3b3b3';
  const button=t.buttonColor||'#22c55e',buttonText=t.buttonTextColor||'#000000',icon=t.iconColor||accent;
