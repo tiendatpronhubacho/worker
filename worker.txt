@@ -656,7 +656,9 @@ async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
   if (row.consumed_at !== null && row.consumed_at !== undefined) return "challenge_already_used";
   if (Number(row.expires_at) < now()) return "challenge_expired";
 
-  const patchBinding = action === "patch_apply" && typeof b.patchId === "string" && b.patchId.length > 0\n    ? `\\n${b.patchId}` : "";\n  const message = `${b.challenge}\\n${action}\\n${b.deviceId}\\n${b.licenseKey}\\n${b.buildHash}${patchBinding}`;
+  const patchBinding = action === "patch_apply" && typeof b.patchId === "string" && b.patchId.length > 0
+    ? `\n${b.patchId}` : "";
+  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}\n${b.buildHash}${patchBinding}`;
   let verified = false;
   try {
     const key = await crypto.subtle.importKey("raw", keyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
