@@ -1111,7 +1111,7 @@ async function listReplacementFiles(req, env) {
   const url = new URL(req.url);
   const bundleId = String(url.searchParams.get('bundleId') || '').trim();
   const buildHash = String(url.searchParams.get('buildHash') || '').toLowerCase();
-  if (!/^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ ok:false,error:'invalid_bundle_id' },400);
+  if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ ok:false,error:'invalid_bundle_id' },400);
   const official = await officialBuildForHash(env,buildHash);
   if (!official) return json({ ok:false,error:'official_ipa_required' },403);
   const { results } = await env.DB.prepare("SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,created_at FROM replacement_files WHERE active=1 AND bundle_id=? ORDER BY created_at DESC LIMIT 100").bind(bundleId).all();
@@ -1421,7 +1421,7 @@ async function adminUploadReplacementFile(req, env) {
   const filenameRaw = String(url.searchParams.get("filename") || "").trim();
   const filename = filenameRaw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 180);
   if (!name) return json({ error: "name_required" }, 400);
-  if (!/^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ error: "invalid_bundle_id" }, 400);
+  if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ error: "invalid_bundle_id" }, 400);
   if (!relativePath || relativePath.startsWith("/") || relativePath.includes(":") ||
       relativePath.split("/").some(part => !part || part === "." || part === "..") ||
       relativePath.length > 500) return json({ error: "invalid_relative_path" }, 400);
@@ -2391,7 +2391,7 @@ async function extractIPAInfoPlistInBrowser(file){
     const extraLen=cv.getUint16(cursor+30,true),commentLen=cv.getUint16(cursor+32,true);
     const localOffset=cv.getUint32(cursor+42,true);
     const name=decoder.decode(central.subarray(cursor+46,cursor+46+nameLen));
-    if(/^Payload\\/[^/]+\\.app\\/Info\\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
+    if(/^Payload\\/[^/]+\.app\\/Info\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
     cursor+=46+nameLen+extraLen+commentLen;
   }
   if(!found)throw Error('Không tìm thấy Info.plist trong IPA.');
