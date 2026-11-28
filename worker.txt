@@ -2671,25 +2671,28 @@ function previewTheme(){
  if(themePreviewPage===0){
    let html=heading;
    if(t.announcementEnabled&&t.announcement)html+=card('<b style="color:'+accent+'">📢 THÔNG BÁO</b><div style="margin-top:5px">'+escapeHTML(t.announcement)+'</div>');
-   if(t.showDeviceStatus)html+=card('<b>DEVICE STATUS</b><div style="color:'+muted+';font-size:11px;margin-top:8px">iOS　18.4.1</div><div style="color:'+muted+';font-size:11px">Device　iPhone</div><div style="color:#22c55e;font-size:11px">Support　SUPPORTED</div><div style="color:'+muted+';font-size:11px">License　ĐANG HOẠT ĐỘNG</div>');
-   if(t.showLaunchGame)html+=card('<b>LAUNCH GAME</b><div style="margin:7px 0;color:'+muted+'">'+escapeHTML(t.gameTitle||'Free Fire VN')+' · '+escapeHTML(t.gameBundleLabel||'com.garena.ffvn')+'</div><div style="'+buttonStyle+'">MỞ GAME　↗</div>');
-   if(t.showCleaner)html+=card('<span style="color:'+icon+'">♲</span>　Clean Cache &amp; Temp');
-   if(t.showSystemFooter)html+=card('<div style="font-size:10px;color:'+muted+'">● SISTEMA PRONTO　　TIENDAT • PRONTO</div><div style="font-size:10px;margin-top:7px">Developed by TienDat</div><div style="font-size:10px">Zalo TienDat</div>');
+   const homeParts={
+     status:t.showDeviceStatus?card('<b>DEVICE STATUS</b><div style="color:'+muted+';font-size:11px;margin-top:8px">iOS　18.4.1</div><div style="color:'+muted+';font-size:11px">Device　iPhone</div><div style="color:#22c55e;font-size:11px">Support　SUPPORTED</div><div style="color:'+muted+';font-size:11px">License　ĐANG HOẠT ĐỘNG</div>'):'',
+     launch:t.showLaunchGame?card('<b>LAUNCH GAME</b><div style="margin:7px 0;color:'+muted+'">'+escapeHTML(t.gameTitle||'Free Fire VN')+' · '+escapeHTML(t.gameBundleLabel||'com.garena.ffvn')+'</div><div style="'+buttonStyle+'">MỞ GAME　↗</div>'):'',
+     clean:t.showCleaner?card('<span style="color:'+icon+'">♲</span>　Clean Cache &amp; Temp'):'',
+     footer:t.showSystemFooter?card('<div style="font-size:10px;color:'+muted+'">● SISTEMA PRONTO　　TIENDAT • PRONTO</div><div style="font-size:10px;margin-top:7px">Developed by TienDat</div><div style="font-size:10px">Zalo TienDat</div>'):''
+   };
+   (Array.isArray(t.order)?t.order:['status','launch','clean','footer']).forEach(key=>{if(homeParts[key])html+=homeParts[key];});
    body.innerHTML=html;
  }else if(themePreviewPage===1){
    let html=heading;
    if(themeFeatureScreen===0){
-     if(t.showGameCard!==false)html+=card('<div style="display:flex;align-items:center;gap:8px"><span style="font-size:24px;color:'+icon+'">🔥</span><span style="flex:1"><b>'+escapeHTML(t.gameTitle||'Free Fire VN')+'</b><small style="display:block;color:'+muted+'">'+escapeHTML(t.gameBundleLabel||'com.garena.ffvn')+'</small></span>›</div>');
-     html+='<div style="font-size:10px;color:'+muted+';text-align:center;margin-top:18px">Chạm thẻ game để mở danh mục chức năng</div><button type="button" onclick="setThemeFeatureScreen(1)" style="'+buttonStyle+';margin-top:12px">MỞ CHỨC NĂNG</button>';
+     if(t.showGameCard!==false)html+='<button type="button" onclick="setThemeFeatureScreen(1)" style="'+cardStyle+';width:100%;text-align:left;display:flex;align-items:center;gap:8px;color:'+text+'"><span style="font-size:24px;color:'+icon+'">🔥</span><span style="flex:1"><b>'+escapeHTML(t.gameTitle||'Free Fire VN')+'</b><small style="display:block;color:'+muted+'">'+escapeHTML(t.gameBundleLabel||'com.garena.ffvn')+'</small></span>›</button>';
    }else if(themeFeatureScreen===1){
-     html+='<button type="button" onclick="setThemeFeatureScreen(0)" style="background:transparent;color:'+text+';border:0;padding:4px 0">‹ Quay lại</button><div style="font-size:14px;font-weight:800;margin:8px 0">CHỨC NĂNG</div>';
+     html+='<button type="button" onclick="setThemeFeatureScreen(0)" style="background:transparent;color:'+text+';border:0;padding:4px 0">‹ Quay lại</button><div style="font-size:14px;font-weight:800;margin:8px 0">CHỨC NĂNG</div><div style="display:flex;gap:6px;align-items:stretch">';
      if(t.showAimCategory)html+=categoryCard('AIM',t.patchAimNote,'◎');
      if(t.showModCategory)html+=categoryCard('MOD',t.patchModNote,'⌘');
      if(t.showLocationCategory)html+=categoryCard('ĐỊNH VỊ',t.patchLocationNote,'⌖');
+     html+='</div>';
    }else{
      html+='<button type="button" onclick="setThemeFeatureScreen(1)" style="background:transparent;color:'+text+';border:0;padding:4px 0">‹ Danh mục</button><div style="font-size:14px;font-weight:800;margin:8px 0">'+escapeHTML(themeFeatureCategory)+'</div>';
-     html+=card('<div style="display:flex;align-items:center;justify-content:space-between"><b>Chams</b>'+switchHTML(false)+'</div>');
-     html+=card('<div style="display:flex;align-items:center;justify-content:space-between"><b>Patch đang bật</b>'+switchHTML(true)+'</div>');
+     html+=card('<div style="display:flex;align-items:center;gap:8px"><span style="color:'+icon+';font-size:20px">◎</span><b style="flex:1">Chams</b>'+switchHTML(false)+'</div>');
+     html+=card('<div style="display:flex;align-items:center;gap:8px"><span style="color:'+icon+';font-size:20px">◎</span><b style="flex:1">Patch đang bật</b>'+switchHTML(true)+'</div>');
      html+=card('<div style="font-size:10px;color:'+muted+'">Danh sách Patch được lấy từ máy chủ khi ứng dụng tải dữ liệu</div>');
    }
    body.innerHTML=html;
