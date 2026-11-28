@@ -657,6 +657,54 @@ function serverUnavailable(mode, message) {
 
 // ---------- License challenge ----------
 
+// Per-source-IP challenge throttling. The existing per-device limit remains
+// in place; this second bucket prevents an attacker from rotating arbitrary
+// device IDs to exhaust challenge issuance. Cloudflare supplies CF-Connecting-IP.
+async function enforceChallengeIPRateLimit(req, env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS challenge_ip_rate_limits (
+      ip_hash TEXT PRIMARY KEY,
+      window_start INTEGER NOT NULL,
+      request_count INTEGER NOT NULL
+    )
+  `).run();
+
+  const sourceIP = req.headers.get("CF-Connecting-IP") || "unknown";
+  const ipHash = await sha256("license-challenge-ip:" + sourceIP);
+  const timestamp = now();
+  const windowStart = Math.floor(timestamp / 60) * 60;
+
+  await env.DB.prepare(`
+    INSERT INTO challenge_ip_rate_limits(ip_hash, window_start, request_count)
+    VALUES(?,?,1)
+    ON CONFLICT(ip_hash) DO UPDATE SET
+      request_count = CASE
+        WHEN challenge_ip_rate_limits.window_start = excluded.window_start
+          THEN challenge_ip_rate_limits.request_count + 1
+        ELSE 1
+      END,
+      window_start = excluded.window_start
+  `).bind(ipHash, windowStart).run();
+
+  const row = await env.DB.prepare(
+    "SELECT request_count FROM challenge_ip_rate_limits WHERE ip_hash=?"
+  ).bind(ipHash).first();
+
+  // 60 challenges per source IP per rolling minute bucket. The per-device
+  // limiter below is stricter for normal single-device use (12/minute).
+  if (Number(row?.request_count || 0) > 60) {
+    return json({ ok: false, error: "rate_limited", retryAfter: 60 - (timestamp - windowStart) }, 429);
+  }
+
+  // Opportunistic cleanup keeps the small rate-limit table bounded.
+  if (timestamp % 97 === 0) {
+    await env.DB.prepare(
+      "DELETE FROM challenge_ip_rate_limits WHERE window_start < ?"
+    ).bind(timestamp - 3600).run();
+  }
+  return null;
+}
+
 async function issueChallenge(req, env) {
   const b = await body(req);
   if (!b || !validDeviceId(b.deviceId) ||
