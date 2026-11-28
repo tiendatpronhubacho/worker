@@ -1793,7 +1793,7 @@ async function api(path,method='GET',data,rawBody){
     cache:'no-store'
   };
   if(rawBody!==undefined){
-    opts.headers['Content-Type']='application/octet-stream';
+    opts.headers['Content-Type']=rawBody.type||'application/octet-stream';
     opts.body=rawBody;
   }else if(data!==undefined){
     opts.headers['Content-Type']='application/json';
