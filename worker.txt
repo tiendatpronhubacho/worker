@@ -2454,11 +2454,11 @@ async function handle(req, env) {
       const filename = filenameRaw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0,100);
       const contentType = String(req.headers.get("Content-Type") || "application/octet-stream").toLowerCase();
       const allowed = {
-        "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
-        "video/mp4": ".mp4"
+        "image/jpeg": [".jpg", ".jpeg"], "image/png": [".png"], "image/webp": [".webp"],
+        "video/mp4": [".mp4"]
       };
       if (!allowed[contentType]) return json({error:"unsupported_media_type",allowed:Object.keys(allowed)},415);
-      if (!filename.toLowerCase().endsWith(allowed[contentType])) return json({error:"file_extension_mismatch"},400);
+      if (!allowed[contentType].some(ext => filename.toLowerCase().endsWith(ext))) return json({error:"file_extension_mismatch"},400);
       const bytes = new Uint8Array(await req.arrayBuffer());
       if (!bytes.byteLength || bytes.byteLength > 90 * 1024 * 1024) return json({error:"file_too_large",maxBytes:90*1024*1024},413);
       try {
