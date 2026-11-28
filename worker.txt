@@ -883,7 +883,13 @@ async function authorizeDownload(req, env) {
   const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
   if (challengeError) return json({ ok: false, error: challengeError }, 403);
   const official = await officialBuildForHash(env, b.buildHash);
-  if (!official || (patch.official_ipa_id && patch.official_ipa_id !== official.id)) {
+  if (!official) {
+    return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
+  }
+  const assignment = await env.DB.prepare(
+    "SELECT 1 AS assigned FROM patch_ipa_targets WHERE patch_id=? AND official_ipa_id=? LIMIT 1"
+  ).bind(patch.id, official.id).first();
+  if (!assignment) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
   }
 
