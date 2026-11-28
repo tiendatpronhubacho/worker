@@ -1,0 +1,38 @@
+name: Backup Cloudflare D1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d1-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Export remote D1 database
+        run: npx wrangler@4 d1 export ipa-device-db --remote --config wrangler.jsonc --output=ipa-device-db-backup.sql --skip-confirmation
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.D1_BACKUP_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Upload SQL backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-device-db-backup
+          path: ipa-device-db-backup.sql
+          if-no-files-found: error
+          retention-days: 7
