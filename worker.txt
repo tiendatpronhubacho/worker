@@ -706,6 +706,9 @@ async function enforceChallengeIPRateLimit(req, env) {
 }
 
 async function issueChallenge(req, env) {
+  const ipLimitResponse = await enforceChallengeIPRateLimit(req, env);
+  if (ipLimitResponse) return ipLimitResponse;
+
   const b = await body(req);
   if (!b || !validDeviceId(b.deviceId) ||
       !["register", "verify", "patch_download", "patch_apply", "replacement_download", "replacement_apply"].includes(b.action)) {
