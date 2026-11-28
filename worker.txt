@@ -2667,7 +2667,7 @@ function previewTheme(){
  document.getElementById('previewTabs').textContent=tabNames.map((name,i)=>(i===themePreviewPage?'● ':'')+name).join('　');
  const heading='<div style="font-size:20px;font-weight:900;color:'+text+';letter-spacing:1px">'+escapeHTML(t.title||'TIENDAT')+'</div><div style="font-size:9px;color:'+muted+';margin-bottom:12px">'+escapeHTML(t.subtitle||'PATCH CONTROL CENTER')+'</div>';
  const card=(html)=>'<div style="'+cardStyle+'">'+html+'</div>';
- const categoryCard=(name,note,ico)=>'<button type="button" onclick="setThemeFeatureScreen(2,'+JSON.stringify(name)+')" style="'+cardStyle+';width:100%;text-align:left;display:flex;align-items:center;gap:9px"><span style="font-size:20px;color:'+icon+'">'+ico+'</span><span style="flex:1"><b>'+name+'</b><small style="display:block;color:'+muted+'">'+escapeHTML(note||'Danh sách Patch và hướng dẫn')+'</small></span><span>›</span></button>';
+ const categoryCard=(name,note,ico)=>'<button type="button" onclick="setThemeFeatureScreen(2,'+JSON.stringify(name)+')" style="'+cardStyle+';flex:1;min-width:0;height:120px;box-sizing:border-box;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:10px"><span style="font-size:22px;color:'+icon+'">'+ico+'</span><span style="min-width:0"><b>'+name+'</b><small style="display:block;color:'+muted+';overflow:hidden">'+escapeHTML(note||'Danh sách Patch và hướng dẫn')+'</small></span></button>';
  if(themePreviewPage===0){
    let html=heading;
    if(t.announcementEnabled&&t.announcement)html+=card('<b style="color:'+accent+'">📢 THÔNG BÁO</b><div style="margin-top:5px">'+escapeHTML(t.announcement)+'</div>');
