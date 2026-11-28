@@ -660,14 +660,26 @@ function serverUnavailable(mode, message) {
 // Per-source-IP challenge throttling. The existing per-device limit remains
 // in place; this second bucket prevents an attacker from rotating arbitrary
 // device IDs to exhaust challenge issuance. Cloudflare supplies CF-Connecting-IP.
+let challengeIPRateSchemaPromise;
+
+async function ensureChallengeIPRateSchema(env) {
+  if (!challengeIPRateSchemaPromise) {
+    challengeIPRateSchemaPromise = env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS challenge_ip_rate_limits (
+        ip_hash TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        request_count INTEGER NOT NULL
+      )
+    `).run().catch(error => {
+      challengeIPRateSchemaPromise = null;
+      throw error;
+    });
+  }
+  await challengeIPRateSchemaPromise;
+}
+
 async function enforceChallengeIPRateLimit(req, env) {
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS challenge_ip_rate_limits (
-      ip_hash TEXT PRIMARY KEY,
-      window_start INTEGER NOT NULL,
-      request_count INTEGER NOT NULL
-    )
-  `).run();
+  await ensureChallengeIPRateSchema(env);
 
   const sourceIP = req.headers.get("CF-Connecting-IP") || "unknown";
   const ipHash = await sha256("license-challenge-ip:" + sourceIP);
