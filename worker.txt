@@ -2400,6 +2400,32 @@ async function handle(req, env) {
     });
   }
 
+  if (path === "/v2/theme/media" && method === "GET") {
+    const raw = url.searchParams.get("url") || "";
+    let mediaURL;
+    try { mediaURL = new URL(raw); } catch { return json({error:"invalid_media_url"},400); }
+    const expectedPath = `/${ghRepo(env)}/releases/download/`;
+    if (mediaURL.protocol !== "https:" || mediaURL.hostname !== "github.com" || !mediaURL.pathname.startsWith(expectedPath)) {
+      return json({error:"media_url_not_allowed"},400);
+    }
+    const headers = new Headers();
+    const range = req.headers.get("Range");
+    if (range) headers.set("Range", range);
+    headers.set("Accept-Encoding","identity");
+    const upstream = await fetch(mediaURL.toString(), {headers, redirect:"follow"});
+    if (!upstream.ok && upstream.status !== 206) return new Response(null,{status:upstream.status});
+    const responseHeaders = new Headers();
+    for (const key of ["content-length","content-range","accept-ranges","last-modified","etag"]) {
+      const value = upstream.headers.get(key);
+      if (value) responseHeaders.set(key,value);
+    }
+    responseHeaders.set("Content-Type","video/mp4");
+    responseHeaders.set("Content-Disposition","inline");
+    responseHeaders.set("Cache-Control","public, max-age=3600");
+    responseHeaders.set("Access-Control-Allow-Origin","*");
+    return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
+  }
+
   if (path === "/v2/theme" && method === "GET") {
     const row = await env.DB.prepare("SELECT setting_value FROM server_settings WHERE setting_key='theme_published'").first();
     let theme = null;
