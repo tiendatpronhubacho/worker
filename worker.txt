@@ -890,9 +890,14 @@ async function authorizeDownload(req, env) {
   if (!official) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
   }
-  const assignment = await env.DB.prepare(
-    "SELECT 1 AS assigned FROM patch_ipa_targets WHERE patch_id=? AND official_ipa_id=? LIMIT 1"
-  ).bind(patch.id, official.id).first();
+  const assignment = await env.DB.prepare(`
+    SELECT 1 AS assigned FROM patches
+    WHERE id=? AND active=1 AND (
+      EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?)
+      OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)
+    )
+    LIMIT 1
+  `).bind(patch.id, official.id).first();
   if (!assignment) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
   }
