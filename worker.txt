@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -541,11 +541,15 @@ async function ensureReplacementFilesSchema(env) {
       asset_name TEXT NOT NULL,
       size_bytes INTEGER NOT NULL,
       sha256 TEXT NOT NULL,
+      official_ipa_id TEXT,
       active INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL
     )
   `).run();
-  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_replacement_files_active ON replacement_files(active, bundle_id, created_at)").run();
+  const columns = await env.DB.prepare("PRAGMA table_info(replacement_files)").all();
+  const names = new Set((columns.results || []).map(c => c.name));
+  if (!names.has("official_ipa_id")) await env.DB.prepare("ALTER TABLE replacement_files ADD COLUMN official_ipa_id TEXT").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_replacement_files_active ON replacement_files(active, bundle_id, official_ipa_id, created_at)").run();
 }
 
 async function ensureAllSchemas(env) {
@@ -1116,7 +1120,7 @@ async function listReplacementFiles(req, env) {
   if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ ok:false,error:'invalid_bundle_id' },400);
   const official = await officialBuildForHash(env,buildHash);
   if (!official) return json({ ok:false,error:'official_ipa_required' },403);
-  const { results } = await env.DB.prepare("SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,created_at FROM replacement_files WHERE active=1 AND bundle_id=? ORDER BY created_at DESC LIMIT 100").bind(bundleId).all();
+  const { results } = await env.DB.prepare("SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,created_at FROM replacement_files WHERE active=1 AND bundle_id=? AND official_ipa_id=? ORDER BY created_at DESC LIMIT 100").bind(bundleId,official.id).all();
   return json({ ok:true,files:results || [] });
 }
 async function authorizeReplacementDownload(req,env) {
@@ -1129,7 +1133,7 @@ async function authorizeReplacementDownload(req,env) {
   if(row.expires_at && Number(row.expires_at)<now()) return json({ok:false,error:'license_expired'},403);
   if(row.device_status!=='active') return json({ok:false,error:'device_blocked'},403);
   if(!row.public_key) return json({ok:false,error:'device_key_missing'},403);
-  const file=await env.DB.prepare('SELECT * FROM replacement_files WHERE id=? AND active=1 AND bundle_id=?').bind(b.replacementFileId,b.bundleId).first();
+  const file=await env.DB.prepare('SELECT * FROM replacement_files WHERE id=? AND active=1 AND bundle_id=? AND official_ipa_id=?').bind(b.replacementFileId,b.bundleId,(await officialBuildForHash(env,b.buildHash))?.id || '').first();
   if(!file) return json({ok:false,error:'replacement_file_not_found'},404);
   const challengeError=await consumeAndVerifyChallenge(env,b,'replacement_download',row.public_key);
   if(challengeError) return json({ok:false,error:challengeError},403);
@@ -1148,7 +1152,7 @@ async function authorizeReplacementApply(req,env) {
   if(row.expires_at && Number(row.expires_at)<now()) return json({ok:false,error:'license_expired'},403);
   if(row.device_status!=='active') return json({ok:false,error:'device_blocked'},403);
   if(!row.public_key) return json({ok:false,error:'device_key_missing'},403);
-  const file=await env.DB.prepare('SELECT id FROM replacement_files WHERE id=? AND active=1 AND bundle_id=?').bind(b.replacementFileId,b.bundleId).first();
+  const file=await env.DB.prepare('SELECT id FROM replacement_files WHERE id=? AND active=1 AND bundle_id=? AND official_ipa_id=?').bind(b.replacementFileId,b.bundleId,(await officialBuildForHash(env,b.buildHash))?.id || '').first();
   if(!file) return json({ok:false,error:'replacement_file_not_found'},403);
   const official=await officialBuildForHash(env,b.buildHash);
   if(!official) return json({ok:false,error:'official_ipa_required'},403);
@@ -1430,7 +1434,7 @@ async function adminUploadPatch(req, env) {
 
 async function adminListReplacementFiles(env) {
   const { results } = await env.DB.prepare(
-    "SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,active,created_at FROM replacement_files ORDER BY created_at DESC LIMIT 300"
+    "SELECT r.id,r.name,r.bundle_id,r.relative_path,r.asset_name,r.size_bytes,r.sha256,r.active,r.created_at,r.official_ipa_id,o.file_name AS official_ipa_file_name FROM replacement_files r LEFT JOIN official_ipa_builds o ON o.id=r.official_ipa_id ORDER BY r.created_at DESC LIMIT 300"
   ).all();
   return json({ ok: true, files: results || [] });
 }
@@ -1440,9 +1444,13 @@ async function adminUploadReplacementFile(req, env) {
   const name = String(url.searchParams.get("name") || "").trim().slice(0, 120);
   const bundleId = String(url.searchParams.get("bundleId") || "").trim().slice(0, 180);
   const relativePath = String(url.searchParams.get("relativePath") || "").trim().replace(/\\/g, "/");
+  const officialIPAId = String(url.searchParams.get("officialIPAId") || "").trim();
   const filenameRaw = String(url.searchParams.get("filename") || "").trim();
   const filename = filenameRaw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 180);
   if (!name) return json({ error: "name_required" }, 400);
+  if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
+  const selectedIPA = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
+  if (!selectedIPA) return json({ error: "selected_official_ipa_not_approved" }, 400);
   if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ error: "invalid_bundle_id" }, 400);
   if (!relativePath || relativePath.startsWith("/") || relativePath.includes(":") ||
       relativePath.split("/").some(part => !part || part === "." || part === "..") ||
@@ -1473,15 +1481,26 @@ async function adminUploadReplacementFile(req, env) {
 
   try {
     await env.DB.prepare(
-      "INSERT INTO replacement_files(id,name,bundle_id,relative_path,release_tag,asset_id,asset_name,size_bytes,sha256,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?)"
-    ).bind(id, name, bundleId, relativePath, tag, asset.id, asset.name, bytes.byteLength, digest, now()).run();
+      "INSERT INTO replacement_files(id,name,bundle_id,relative_path,release_tag,asset_id,asset_name,size_bytes,sha256,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,1,?)"
+    ).bind(id, name, bundleId, relativePath, tag, asset.id, asset.name, bytes.byteLength, digest, officialIPAId, now()).run();
   } catch (e) {
     await ghDeleteAsset(env, asset.id).catch(() => {});
     await ghDeleteRelease(env, release.id).catch(() => {});
     console.error("replacement-file-db-insert-failed", String(e));
     return json({ error: "db_insert_failed", detail: String(e) }, 500);
   }
-  return json({ ok: true, id, name, bundleId, relativePath, filename: asset.name, size: bytes.byteLength, sha256: digest });
+  return json({ ok: true, id, name, bundleId, relativePath, officialIPAId, filename: asset.name, size: bytes.byteLength, sha256: digest });
+}
+
+async function adminAssignReplacementFileToIPA(req, env, id) {
+  const b = await body(req);
+  const officialIPAId = String(b?.officialIPAId || "").trim();
+  if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
+  const ipa = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
+  if (!ipa) return json({ error: "selected_official_ipa_not_approved" }, 400);
+  const result = await env.DB.prepare("UPDATE replacement_files SET official_ipa_id=? WHERE id=?").bind(officialIPAId, id).run();
+  if ((result.meta?.changes || 0) === 0) return json({ error: "not_found" }, 404);
+  return json({ ok: true, id, officialIPAId });
 }
 
 async function adminToggleReplacementFile(req, env, id) {
@@ -1907,6 +1926,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
   </div>
   <div class="row">
     <input id="rPath" placeholder="Đường dẫn trong .app (vd: Data/globalgamemanagers.assets)" style="flex:2;min-width:260px">
+    <select id="rOfficialIPA" style="min-width:220px"><option value="">Chọn IPA áp dụng</option></select>
     <input id="rFile" type="file">
     <button onclick="uploadReplacementFile()">Upload File thay thế</button>
   </div>
@@ -2345,6 +2365,8 @@ async function loadOfficialIPA(){
     const approved=j.officialIPAs||[];
     const select=document.getElementById('pOfficialIPA');
     select.replaceChildren();
+    const replacementSelect=document.getElementById('rOfficialIPA');
+    if(replacementSelect){const prev=replacementSelect.value;replacementSelect.replaceChildren(new Option('Chọn IPA áp dụng',''));approved.forEach(ipa=>replacementSelect.add(new Option(ipa.file_name+' · '+new Date(Number(ipa.created_at)*1000).toLocaleString(),ipa.id)));if(approved.some(ipa=>ipa.id===prev))replacementSelect.value=prev;}
     if(!approved.length){
       const option=document.createElement('option');option.value='';option.textContent='Chưa có IPA được duyệt';select.append(option);
       el.textContent='Chưa có IPA chính thức được duyệt.';
@@ -2505,15 +2527,17 @@ async function loadReplacementFiles(){
       const info=document.createElement('div');
       const title=document.createElement('div');title.className='item-title';title.textContent=f.name;
       const meta=document.createElement('div');meta.className='small';
-      meta.textContent=f.bundle_id+' · '+f.relative_path+' · '+bytes(f.size_bytes)+' · '+new Date(Number(f.created_at)*1000).toLocaleString();
+      meta.textContent=f.bundle_id+' · '+f.relative_path+' · '+(f.official_ipa_file_name||'CHƯA GÁN IPA')+' · '+bytes(f.size_bytes)+' · '+new Date(Number(f.created_at)*1000).toLocaleString();
       const state=document.createElement('span');state.className='pill '+(f.active?'active':'blocked');state.textContent=f.active?'ĐANG BẬT':'ĐÃ TẮT';
       info.append(title,meta,state);head.append(info);
       const actions=document.createElement('div');actions.className='actions';
+      const ipaSelect=document.createElement('select');ipaSelect.style.maxWidth='220px';ipaSelect.add(new Option('Chọn IPA',''));(window.adminOfficialIPAs||[]).forEach(ipa=>ipaSelect.add(new Option(ipa.file_name,ipa.id)));ipaSelect.value=f.official_ipa_id||'';
+      const assign=document.createElement('button');assign.className='secondary';assign.textContent='Gán IPA';assign.onclick=async()=>{if(!ipaSelect.value){alert('Chọn IPA trước.');return;}try{await api('/admin/api/replacement-files/'+encodeURIComponent(f.id)+'/assign','POST',{officialIPAId:ipaSelect.value});await loadReplacementFiles();}catch(e){alert('Không gán được IPA: '+e.message);}};
       const toggle=document.createElement('button');toggle.className='secondary';toggle.textContent=f.active?'Tắt':'Bật';
       toggle.onclick=async()=>{try{await api('/admin/api/replacement-files/'+encodeURIComponent(f.id)+'/toggle','POST',{active:!f.active});await loadReplacementFiles();}catch(e){alert('Không đổi được trạng thái: '+e.message);}};
       const del=document.createElement('button');del.className='danger';del.textContent='Xóa';
       del.onclick=async()=>{if(!confirm('Xóa File thay thế "'+f.name+'" khỏi danh sách và GitHub?'))return;try{await api('/admin/api/replacement-files/'+encodeURIComponent(f.id)+'/delete','POST',{});await loadReplacementFiles();}catch(e){alert('Không xóa được: '+e.message);}};
-      actions.append(toggle,del);head.append(actions);div.append(head);el.append(div);
+      actions.append(ipaSelect,assign,toggle,del);head.append(actions);div.append(head);el.append(div);
     }
   }catch(e){el.textContent='Lỗi tải danh sách: '+e.message;}
 }
@@ -2523,11 +2547,13 @@ async function uploadReplacementFile(){
   const name=document.getElementById('rName').value.trim();
   const bundleId=document.getElementById('rBundleId').value.trim();
   const relativePath=document.getElementById('rPath').value.trim();
+  const officialIPAId=document.getElementById('rOfficialIPA').value;
   const status=document.getElementById('rUploadStatus');
   if(!file){alert('Chọn file cần thay thế.');return;}
   if(!name||!bundleId||!relativePath){alert('Nhập tên, Bundle ID và đường dẫn trong app.');return;}
+  if(!officialIPAId){alert('Chọn IPA áp dụng cho file thay thế.');return;}
   if(file.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
-  const qs=new URLSearchParams({name,bundleId,relativePath,filename:file.name});
+  const qs=new URLSearchParams({name,bundleId,relativePath,filename:file.name,officialIPAId});
   status.textContent='Đang upload '+file.name+' ('+bytes(file.size)+')...';
   try{
     const j=await api('/admin/api/replacement-files/upload?'+qs.toString(),'POST',undefined,await file.arrayBuffer());
@@ -2876,6 +2902,8 @@ async function handle(req, env) {
 
     if (path === "/admin/api/replacement-files" && method === "GET") return adminListReplacementFiles(env);
     if (path === "/admin/api/replacement-files/upload" && method === "POST") return adminUploadReplacementFile(req, env);
+    const replacementAssign = path.match(/^\/admin\/api\/replacement-files\/([^/]+)\/assign$/);
+    if (replacementAssign && method === "POST") return adminAssignReplacementFileToIPA(req, env, decodeURIComponent(replacementAssign[1]));
     const replacementToggle = path.match(/^\/admin\/api\/replacement-files\/([^/]+)\/toggle$/);
     if (replacementToggle && method === "POST") return adminToggleReplacementFile(req, env, decodeURIComponent(replacementToggle[1]));
     const replacementDelete = path.match(/^\/admin\/api\/replacement-files\/([^/]+)\/delete$/);
