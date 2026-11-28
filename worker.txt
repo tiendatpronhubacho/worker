@@ -2367,7 +2367,7 @@ if(token)login();
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+      "content-security-policy": "default-src 'self'; img-src 'self' https: data:; media-src 'self' https: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' https:; base-uri 'none'; frame-ancestors 'none'"
     }
   });
 }
@@ -2481,7 +2481,7 @@ async function handle(req, env) {
         order:Array.isArray(t.order) ? t.order.filter(x => ["status","launch","clean","footer"].includes(x)).slice(0,4) : ["status","launch","clean","footer"]
       };
       if (clean.backgroundURL && !clean.backgroundURL.toLowerCase().startsWith("https://")) return json({error:"background_must_be_https"},400);
-      if (clean.backgroundType === "video" && clean.backgroundURL && !/\\.mp4(?:$|[?#])/i.test(clean.backgroundURL)) return json({error:"background_video_must_be_mp4"},400);
+      if (clean.backgroundType === "video" && clean.backgroundURL && !/\.mp4(?:$|[?#])/i.test(clean.backgroundURL)) return json({error:"background_video_must_be_mp4"},400);
       const stamp = now();
       if (action === "draft") {
         await env.DB.prepare("INSERT INTO server_settings(setting_key,setting_value,updated_at) VALUES('theme_draft',?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at").bind(JSON.stringify({config:clean,updatedAt:stamp}),stamp).run();
