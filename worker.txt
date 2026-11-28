@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -524,6 +524,26 @@ async function ensureOfficialIPASchema(env) {
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_official_ipa_build_id ON official_ipa_builds(build_id_sha256, active)").run();
 }
 
+
+async function ensureReplacementFilesSchema(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS replacement_files (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      bundle_id TEXT NOT NULL,
+      relative_path TEXT NOT NULL,
+      release_tag TEXT NOT NULL,
+      asset_id INTEGER NOT NULL,
+      asset_name TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL
+    )
+  `).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_replacement_files_active ON replacement_files(active, bundle_id, created_at)").run();
+}
+
 async function ensureAllSchemas(env) {
 
   try {
@@ -534,6 +554,7 @@ async function ensureAllSchemas(env) {
     await ensureServerSettings(env);
     await ensurePatchSchema(env);
     await ensureOfficialIPASchema(env);
+    await ensureReplacementFilesSchema(env);
   } catch (e) {
     console.error("schema-bootstrap-failed", String(e));
     throw e;
@@ -1330,6 +1351,79 @@ async function adminUploadPatch(req, env) {
   });
 }
 
+
+async function adminListReplacementFiles(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,active,created_at FROM replacement_files ORDER BY created_at DESC LIMIT 300"
+  ).all();
+  return json({ ok: true, files: results || [] });
+}
+
+async function adminUploadReplacementFile(req, env) {
+  const url = new URL(req.url);
+  const name = String(url.searchParams.get("name") || "").trim().slice(0, 120);
+  const bundleId = String(url.searchParams.get("bundleId") || "").trim().slice(0, 180);
+  const relativePath = String(url.searchParams.get("relativePath") || "").trim().replace(/\\/g, "/");
+  const filenameRaw = String(url.searchParams.get("filename") || "").trim();
+  const filename = filenameRaw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 180);
+  if (!name) return json({ error: "name_required" }, 400);
+  if (!/^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ error: "invalid_bundle_id" }, 400);
+  if (!relativePath || relativePath.startsWith("/") || relativePath.includes(":") ||
+      relativePath.split("/").some(part => !part || part === "." || part === "..") ||
+      relativePath.length > 500) return json({ error: "invalid_relative_path" }, 400);
+  if (!filename || filename === "." || filename === "..") return json({ error: "invalid_filename" }, 400);
+  const declared = Number(req.headers.get("content-length") || 0);
+  if (declared && declared > MAX_PATCH_BYTES) return json({ error: "file_too_large_95mb", limit: MAX_PATCH_BYTES }, 413);
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (!bytes.byteLength) return json({ error: "empty_file" }, 400);
+  if (bytes.byteLength > MAX_PATCH_BYTES) return json({ error: "file_too_large_95mb", limit: MAX_PATCH_BYTES }, 413);
+
+  const digest = await sha256(bytes);
+  const id = uuid();
+  const tag = "replacement-" + id;
+  let release, asset;
+  try {
+    release = await ghCreateRelease(env, tag, "Replacement " + name, "App file replacement uploaded from authenticated Admin panel");
+    try {
+      asset = await ghUploadAsset(env, release.upload_url, filename, bytes, "application/octet-stream");
+    } catch (e) {
+      if (release?.id) await ghDeleteRelease(env, release.id).catch(() => {});
+      throw e;
+    }
+  } catch (e) {
+    console.error("REPLACEMENT_FILE_UPLOAD_ERROR", e?.stack || String(e));
+    return json({ ok: false, error: "github_upload_failed", detail: String(e?.message || e) }, 502);
+  }
+
+  try {
+    await env.DB.prepare(
+      "INSERT INTO replacement_files(id,name,bundle_id,relative_path,release_tag,asset_id,asset_name,size_bytes,sha256,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?)"
+    ).bind(id, name, bundleId, relativePath, tag, asset.id, asset.name, bytes.byteLength, digest, now()).run();
+  } catch (e) {
+    await ghDeleteAsset(env, asset.id).catch(() => {});
+    await ghDeleteRelease(env, release.id).catch(() => {});
+    console.error("replacement-file-db-insert-failed", String(e));
+    return json({ error: "db_insert_failed", detail: String(e) }, 500);
+  }
+  return json({ ok: true, id, name, bundleId, relativePath, filename: asset.name, size: bytes.byteLength, sha256: digest });
+}
+
+async function adminToggleReplacementFile(req, env, id) {
+  const b = await body(req);
+  const active = b?.active ? 1 : 0;
+  const result = await env.DB.prepare("UPDATE replacement_files SET active=? WHERE id=?").bind(active, id).run();
+  if ((result.meta?.changes || 0) === 0) return json({ error: "not_found" }, 404);
+  return json({ ok: true, active });
+}
+
+async function adminDeleteReplacementFile(env, id) {
+  const row = await env.DB.prepare("SELECT asset_id FROM replacement_files WHERE id=?").bind(id).first();
+  if (!row) return json({ error: "not_found" }, 404);
+  await env.DB.prepare("DELETE FROM replacement_files WHERE id=?").bind(id).run();
+  await ghDeleteAsset(env, row.asset_id).catch(() => {});
+  return json({ ok: true });
+}
+
 async function adminTogglePatch(req, env, patchId) {
   const b = await body(req);
   const active = b?.active ? 1 : 0;
@@ -1727,6 +1821,25 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <div id="patchList" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
 
+
+<section>
+  <div class="row spread"><h2>Thay thế File trong App (độc lập Patch)</h2><button class="secondary" onclick="loadReplacementFiles()">Làm mới</button></div>
+  <p class="small">Upload file thay thế riêng, không dùng định dạng .3105/.3106. App sẽ ghép Bundle ID với đường dẫn tương đối bên trong thư mục .app; không nhập UUID thư mục cài đặt vì UUID có thể đổi sau khi cài lại game.</p>
+  <div class="row">
+    <input id="rName" placeholder="Tên hiển thị (vd: Free Fire Assets)" style="flex:2;min-width:180px">
+    <input id="rBundleId" placeholder="Bundle ID (vd: com.example.game)" style="flex:2;min-width:220px">
+  </div>
+  <div class="row">
+    <input id="rPath" placeholder="Đường dẫn trong .app (vd: Data/globalgamemanagers.assets)" style="flex:2;min-width:260px">
+    <input id="rFile" type="file">
+    <button onclick="uploadReplacementFile()">Upload File thay thế</button>
+  </div>
+  <div class="small">Giới hạn 95 MB. Đường dẫn phải nằm bên trong app bundle, không chấp nhận đường dẫn tuyệt đối hoặc thành phần ../.</div>
+  <div id="rUploadStatus" class="small"></div>
+  <h3>Danh sách File thay thế</h3>
+  <div id="replacementFileList" class="muted">Đăng nhập để tải dữ liệu.</div>
+</section>
+
 </div>
 
 <div id="tab-theme" class="tab-panel"><section><h2>Trình thiết kế giao diện App</h2><p class="small">Các thông số nền, màu chủ đạo, độ tối và độ trong suốt thẻ áp dụng đồng thời cho Trang chủ và màn hình Patch. Xem trước cả hai màn hình trước khi xuất bản.</p><div class="row"><button onclick="setThemeEditorMode('design')">Kéo thả</button><button class="secondary" onclick="setThemeEditorMode('style')">Tùy chỉnh</button></div></section><div class="theme-grid"><section id="themeDesignPanel"><h3>Thành phần – kéo để sắp xếp</h3><div id="themeComponents"></div></section><section id="themeStylePanel"><h3>Thông số</h3><label>Tiêu đề<input id="themeTitle" oninput="previewTheme()"></label><label>Mô tả<input id="themeSubtitle" oninput="previewTheme()"></label><h3>Hình nền từng trang</h3><p class="small">Mỗi trang có URL riêng hoặc tải file trực tiếp. Hỗ trợ JPG, PNG, WebP và MP4 (H.264), tối đa 90 MB mỗi file.</p><div class="theme-background-editor"><h3>Trang chủ</h3><label>Loại nền<select id="homeBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="homeBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="homeBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('home')">Tải file lên</button><span id="homeUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang chức năng</h3><label>Loại nền<select id="featuresBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="featuresBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="featuresBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('features')">Tải file lên</button><span id="featuresUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang cài đặt</h3><label>Loại nền<select id="settingsBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="settingsBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="settingsBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('settings')">Tải file lên</button><span id="settingsUploadStatus" class="small"></span></div><p class="small">Video tự chạy, tắt tiếng và lặp lại. iPhone có thể không tự phát khi chế độ tiết kiệm pin đang bật.</p><h3>Thông báo từ xa trong ứng dụng</h3><label><input id="themeAnnouncementEnabled" type="checkbox"> Hiện thông báo</label><label>Nội dung thông báo<input id="themeAnnouncement" maxlength="240" placeholder="Thông báo sẽ cập nhật tới app mà không cần build IPA"></label><p class="small">Chỉ thay đổi nội dung/hiển thị thông báo; xuất bản để áp dụng ngay khi app đồng bộ.</p><h3>Nhạc nền ứng dụng</h3><label><input id="themeMusicEnabled" type="checkbox" checked> Bật nhạc nền</label><label>Âm lượng nhạc <span id="themeMusicVolumeValue">50%</span><input id="themeMusicVolume" type="range" min="0" max="100" step="1" value="50" oninput="document.getElementById('themeMusicVolumeValue').textContent=this.value+'%'"></label><label>URL nhạc MP3 HTTPS<input id="themeMusicURL" type="url" placeholder="Dán link MP3 HTTPS"></label><label>Tải file nhạc MP3<input id="musicBackgroundFile" type="file" accept="audio/mpeg,.mp3"></label><button type="button" class="secondary" onclick="uploadThemeBackground('music')">Tải nhạc lên</button><span id="musicUploadStatus" class="small"></span><p class="small">Nhạc nền phát lặp lại. Hỗ trợ MP3, tối đa 90 MB. Xuất bản để áp dụng cho app.</p><label>Màu chủ đạo<input id="themeAccent" type="color" oninput="previewTheme()"></label><label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label><label>Tên tiêu đề màn hình Patch<input id="themePatchTitle" oninput="previewTheme()"></label><h3>Ghi chú hướng dẫn dưới danh mục Patch</h3><label>Dòng nhỏ dưới AIM<textarea id="themePatchAimNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn cài đặt và sử dụng AIM"></textarea></label><label>Dòng nhỏ dưới MOD<textarea id="themePatchModNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Ghi chú các bản MOD và cách bật"></textarea></label><label>Dòng nhỏ dưới ĐỊNH VỊ<textarea id="themePatchLocationNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn sử dụng tính năng định vị"></textarea></label><h3>Đổi tên Patch hiển thị</h3><p class="small">Tên mới chỉ áp dụng trong App, không đổi file gốc.</p><div id="themePatchNames" class="small">Đang tải...</div></section><section class="theme-preview-wrap"><h3>Xem trước iPhone</h3><div class="phone-frame"><div id="themePreview" class="phone-screen" style="position:relative"><video id="themePreviewVideo" class="hidden" muted autoplay loop playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none"></video><div style="position:relative;z-index:1"><h2 id="previewTitle">TIENDAT</h2><p id="previewSubtitle">PATCH CONTROL CENTER</p><div id="previewCards" style="padding:10px;border-radius:12px;background:rgba(255,255,255,.1)">DEVICE STATUS<br><br>LAUNCH GAME<br><br>Clean Cache &amp; Temp</div><div id="previewPatch" style="margin-top:12px;padding:10px;border:1px solid #fff;border-radius:12px;background:rgba(255,255,255,.1);text-align:left"><b>PATCH · AIM</b><div style="margin-top:8px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">AIM CONFIG <span style="float:right">●</span></div><div style="margin-top:6px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">MOD PATCH <span style="float:right">●</span></div></div><footer id="previewTabs">Trang chủ　 Tính năng　 Cài đặt</footer></div></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span><h3>Lịch sử cấu hình · tối đa 30 phiên bản</h3><p class="small">Rollback sẽ tạo phiên bản mới từ cấu hình cũ, không xóa lịch sử.</p><button class="secondary" onclick="loadThemeHistory()">Làm mới lịch sử</button><div id="themeHistory" class="small">Chưa tải lịch sử.</div></section></div>
@@ -1825,6 +1938,7 @@ async function login(){
     await loadAll();
     await loadServerState();
     await loadPatches();
+    await loadReplacementFiles();
     await loadOfficialIPA();
     await loadTheme();
   }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
@@ -2300,6 +2414,53 @@ async function deleteSelectedOfficialIPA(){
   if(failed.length)alert('Một số IPA chưa xóa được:\\n'+failed.join('\\n'));
 }
 
+
+async function loadReplacementFiles(){
+  const el=document.getElementById('replacementFileList');
+  if(!el)return;
+  try{
+    const j=await api('/admin/api/replacement-files');
+    const rows=j.files||[];
+    el.replaceChildren();
+    if(!rows.length){el.textContent='Chưa có File thay thế nào.';return;}
+    for(const f of rows){
+      const div=document.createElement('div');div.className='item';
+      const head=document.createElement('div');head.className='item-head';
+      const info=document.createElement('div');
+      const title=document.createElement('div');title.className='item-title';title.textContent=f.name;
+      const meta=document.createElement('div');meta.className='small';
+      meta.textContent=f.bundle_id+' · '+f.relative_path+' · '+bytes(f.size_bytes)+' · '+new Date(Number(f.created_at)*1000).toLocaleString();
+      const state=document.createElement('span');state.className='pill '+(f.active?'active':'blocked');state.textContent=f.active?'ĐANG BẬT':'ĐÃ TẮT';
+      info.append(title,meta,state);head.append(info);
+      const actions=document.createElement('div');actions.className='actions';
+      const toggle=document.createElement('button');toggle.className='secondary';toggle.textContent=f.active?'Tắt':'Bật';
+      toggle.onclick=async()=>{try{await api('/admin/api/replacement-files/'+encodeURIComponent(f.id)+'/toggle','POST',{active:!f.active});await loadReplacementFiles();}catch(e){alert('Không đổi được trạng thái: '+e.message);}};
+      const del=document.createElement('button');del.className='danger';del.textContent='Xóa';
+      del.onclick=async()=>{if(!confirm('Xóa File thay thế "'+f.name+'" khỏi danh sách và GitHub?'))return;try{await api('/admin/api/replacement-files/'+encodeURIComponent(f.id)+'/delete','POST',{});await loadReplacementFiles();}catch(e){alert('Không xóa được: '+e.message);}};
+      actions.append(toggle,del);head.append(actions);div.append(head);el.append(div);
+    }
+  }catch(e){el.textContent='Lỗi tải danh sách: '+e.message;}
+}
+
+async function uploadReplacementFile(){
+  const file=document.getElementById('rFile').files[0];
+  const name=document.getElementById('rName').value.trim();
+  const bundleId=document.getElementById('rBundleId').value.trim();
+  const relativePath=document.getElementById('rPath').value.trim();
+  const status=document.getElementById('rUploadStatus');
+  if(!file){alert('Chọn file cần thay thế.');return;}
+  if(!name||!bundleId||!relativePath){alert('Nhập tên, Bundle ID và đường dẫn trong app.');return;}
+  if(file.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
+  const qs=new URLSearchParams({name,bundleId,relativePath,filename:file.name});
+  status.textContent='Đang upload '+file.name+' ('+bytes(file.size)+')...';
+  try{
+    const j=await api('/admin/api/replacement-files/upload?'+qs.toString(),'POST',undefined,await file.arrayBuffer());
+    status.textContent='Upload xong. SHA-256: '+j.sha256;
+    document.getElementById('rFile').value='';
+    await loadReplacementFiles();
+  }catch(e){status.textContent='Lỗi upload: '+e.message;}
+}
+
 async function uploadPatch(){
 
   const f=document.getElementById('pFile').files[0];
@@ -2337,6 +2498,8 @@ window.loadLicenses=loadLicenses;
 window.renderDevices=renderDevices;
 window.loadPatches=loadPatches;
 window.uploadPatch=uploadPatch;
+window.loadReplacementFiles=loadReplacementFiles;
+window.uploadReplacementFile=uploadReplacementFile;
 window.assignExistingPatch=assignExistingPatch;
 window.loadOfficialIPA=loadOfficialIPA;
 window.uploadOfficialIPA=uploadOfficialIPA;
@@ -2626,6 +2789,13 @@ async function handle(req, env) {
     if (officialIPAMode && method === "POST") return adminSetOfficialIPAMode(req, env, decodeURIComponent(officialIPAMode[1]));
     const officialIPADelete = path.match(/^\/admin\/api\/official-ipa\/([^/]+)\/delete$/);
     if (officialIPADelete && method === "POST") return adminDeleteOfficialIPA(env, decodeURIComponent(officialIPADelete[1]));
+
+    if (path === "/admin/api/replacement-files" && method === "GET") return adminListReplacementFiles(env);
+    if (path === "/admin/api/replacement-files/upload" && method === "POST") return adminUploadReplacementFile(req, env);
+    const replacementToggle = path.match(/^\/admin\/api\/replacement-files\/([^/]+)\/toggle$/);
+    if (replacementToggle && method === "POST") return adminToggleReplacementFile(req, env, decodeURIComponent(replacementToggle[1]));
+    const replacementDelete = path.match(/^\/admin\/api\/replacement-files\/([^/]+)\/delete$/);
+    if (replacementDelete && method === "POST") return adminDeleteReplacementFile(env, decodeURIComponent(replacementDelete[1]));
 
     if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
     if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
