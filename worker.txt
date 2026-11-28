@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -376,7 +376,7 @@ async function ensureChallengesSchema(env) {
       id             TEXT PRIMARY KEY,
       challenge_hash TEXT NOT NULL UNIQUE,
       device_id      TEXT NOT NULL,
-      action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply')),
+      action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply','replacement_download')),
       created_at     INTEGER NOT NULL,
       expires_at     INTEGER NOT NULL,
       consumed_at    INTEGER
@@ -390,11 +390,13 @@ async function ensureChallengesSchema(env) {
   const hasActionCheck = /CHECK\s*\(\s*action\s+IN\s*\(/i.test(tableSQL);
   const supportsPatchDownload = /'patch_download'/i.test(tableSQL);
   const supportsPatchApply = /'patch_apply'/i.test(tableSQL);
+  const supportsReplacementDownload = /'replacement_download'/i.test(tableSQL);
 
-  if (hasActionCheck && (!supportsPatchDownload || !supportsPatchApply)) {
+  if (hasActionCheck && (!supportsPatchDownload || !supportsPatchApply || !supportsReplacementDownload)) {
     console.warn("challenge-schema-migration-start", JSON.stringify({
       oldSchemaHasPatchDownload: supportsPatchDownload,
-      oldSchemaHasPatchApply: supportsPatchApply
+      oldSchemaHasPatchApply: supportsPatchApply,
+      oldSchemaHasReplacementDownload: supportsReplacementDownload
     }));
 
     // D1 batch is transactional. Copy all rows, replace the constrained table,
@@ -406,7 +408,7 @@ async function ensureChallengesSchema(env) {
           id             TEXT PRIMARY KEY,
           challenge_hash TEXT NOT NULL UNIQUE,
           device_id      TEXT NOT NULL,
-          action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply')),
+          action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply','replacement_download')),
           created_at     INTEGER NOT NULL,
           expires_at     INTEGER NOT NULL,
           consumed_at    INTEGER
@@ -652,7 +654,7 @@ function serverUnavailable(mode, message) {
 async function issueChallenge(req, env) {
   const b = await body(req);
   if (!b || !validDeviceId(b.deviceId) ||
-      !["register", "verify", "patch_download", "patch_apply"].includes(b.action)) {
+      !["register", "verify", "patch_download", "patch_apply", "replacement_download"].includes(b.action)) {
     return json({ ok: false, error: "invalid_request" }, 400);
   }
   const officialIPA = await officialBuildForHash(env, b.buildHash);
@@ -724,11 +726,11 @@ async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
   if (Number(row.expires_at) < now()) return "challenge_expired";
 
   const patchAction = action === "patch_download" || action === "patch_apply";
-  if (patchAction && (typeof b.patchId !== "string" || !b.patchId.trim() || b.patchId.length > 128)) {
-    return "patch_id_required";
-  }
-  const patchBinding = patchAction ? `\n${b.patchId}` : "";
-  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}\n${b.buildHash}${patchBinding}`;
+  const replacementAction = action === "replacement_download";
+  if (patchAction && (typeof b.patchId !== "string" || !b.patchId.trim() || b.patchId.length > 128)) return "patch_id_required";
+  if (replacementAction && (typeof b.replacementFileId !== "string" || !b.replacementFileId.trim() || b.replacementFileId.length > 128)) return "replacement_file_id_required";
+  const binding = patchAction ? `\n${b.patchId}` : (replacementAction ? `\n${b.replacementFileId}` : "");
+  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}\n${b.buildHash}${binding}`;
   let verified = false;
   try {
     const key = await crypto.subtle.importKey("raw", keyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
@@ -1105,6 +1107,58 @@ async function downloadPatch(req, env) {
 // ---------- Admin: patch manager ----------
 
 
+async function listReplacementFiles(req, env) {
+  const url = new URL(req.url);
+  const bundleId = String(url.searchParams.get('bundleId') || '').trim();
+  const buildHash = String(url.searchParams.get('buildHash') || '').toLowerCase();
+  if (!/^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ ok:false,error:'invalid_bundle_id' },400);
+  const official = await officialBuildForHash(env,buildHash);
+  if (!official) return json({ ok:false,error:'official_ipa_required' },403);
+  const { results } = await env.DB.prepare("SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,created_at FROM replacement_files WHERE active=1 AND bundle_id=? ORDER BY created_at DESC LIMIT 100").bind(bundleId).all();
+  return json({ ok:true,files:results || [] });
+}
+async function authorizeReplacementDownload(req,env) {
+  const b=await body(req);
+  if(!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) || typeof b.replacementFileId!=='string' || !b.replacementFileId.trim() || b.replacementFileId.length>128 || typeof b.bundleId!=='string' || !b.bundleId.trim()) return json({ok:false,error:'invalid_request'},400);
+  const keyHash=await sha256(b.licenseKey);
+  const row=await env.DB.prepare("SELECT l.id AS license_id,l.status AS license_status,l.expires_at,d.status AS device_status,d.public_key FROM licenses l JOIN devices d ON d.license_id=l.id WHERE l.key_hash=? AND d.id=?").bind(keyHash,b.deviceId).first();
+  if(!row) return json({ok:false,error:'device_not_registered'},403);
+  if(row.license_status!=='active') return json({ok:false,error:'license_invalid'},403);
+  if(row.expires_at && Number(row.expires_at)<now()) return json({ok:false,error:'license_expired'},403);
+  if(row.device_status!=='active') return json({ok:false,error:'device_blocked'},403);
+  if(!row.public_key) return json({ok:false,error:'device_key_missing'},403);
+  const file=await env.DB.prepare('SELECT * FROM replacement_files WHERE id=? AND active=1 AND bundle_id=?').bind(b.replacementFileId,b.bundleId).first();
+  if(!file) return json({ok:false,error:'replacement_file_not_found'},404);
+  const challengeError=await consumeAndVerifyChallenge(env,b,'replacement_download',row.public_key);
+  if(challengeError) return json({ok:false,error:challengeError},403);
+  const official=await officialBuildForHash(env,b.buildHash);
+  if(!official) return json({ok:false,error:'official_ipa_required'},403);
+  const minted=await mintDownloadTicket(env,b.deviceId,row.license_id,file.id);
+  return json({ok:true,ticket:minted.ticket,ticketExpiresAt:minted.expiresAt,file:{id:file.id,name:file.name,bundleId:file.bundle_id,relativePath:file.relative_path,size:file.size_bytes,sha256:file.sha256}});
+}
+async function downloadReplacementFile(req,env) {
+  const url=new URL(req.url);
+  const ticket=req.headers.get('X-Download-Ticket') || url.searchParams.get('ticket') || '';
+  const deviceId=req.headers.get('X-Device-Id') || url.searchParams.get('deviceId') || '';
+  if(!validDeviceId(deviceId)) return json({ok:false,error:'invalid_device'},400);
+  if(typeof ticket!=='string' || ticket.length<20) return json({ok:false,error:'invalid_ticket'},400);
+  const ticketHash=await sha256(ticket);
+  const peek=await env.DB.prepare('SELECT * FROM download_tickets WHERE ticket_hash=? AND device_id=?').bind(ticketHash,deviceId).first();
+  if(!peek || peek.consumed_at || Number(peek.expires_at)<now()) return json({ok:false,error:'invalid_or_expired_ticket'},403);
+  const live=await env.DB.prepare("SELECT l.status AS license_status,l.expires_at,d.status AS device_status FROM licenses l JOIN devices d ON d.license_id=l.id WHERE l.id=? AND d.id=?").bind(peek.license_id,deviceId).first();
+  if(!live || live.license_status!=='active' || (live.expires_at && Number(live.expires_at)<now()) || live.device_status!=='active') return json({ok:false,error:'license_or_device_invalid'},403);
+  const file=await env.DB.prepare('SELECT * FROM replacement_files WHERE id=? AND active=1').bind(peek.patch_id).first();
+  if(!file) return json({ok:false,error:'replacement_file_not_found'},404);
+  if(!await consumeDownloadTicketAtomic(env,peek.id)) return json({ok:false,error:'ticket_consume_failed'},403);
+  let gh; try { gh=await ghDownloadAsset(env,file.asset_id); } catch(e) { await rollbackDownloadTicket(env,peek.id); return json({ok:false,error:'github_download_failed',detail:String(e)},502); }
+  const bytes=new Uint8Array(await gh.arrayBuffer());
+  if(bytes.byteLength!==Number(file.size_bytes) || await sha256(bytes)!==file.sha256) { await rollbackDownloadTicket(env,peek.id); return json({ok:false,error:'replacement_integrity_check_failed'},502); }
+  await env.DB.prepare('UPDATE devices SET last_seen=? WHERE id=?').bind(now(),deviceId).run();
+  const headers=new Headers(); headers.set('content-type','application/octet-stream'); headers.set('content-length',String(bytes.byteLength));
+  headers.set('content-disposition','attachment; filename="'+String(file.asset_name).replace(/"/g,'')+'"');
+  headers.set('x-replacement-file-id',file.id); headers.set('x-replacement-sha256',file.sha256); headers.set('cache-control','no-store'); headers.set('referrer-policy','no-referrer');
+  return new Response(bytes,{status:200,headers});
+}
 async function adminGetOfficialIPA(env) {
   const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,build_id_sha256,info_plist_size,ipa_size,active,mode,mode_message,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 50").all();
   const approved = results.filter(x => Number(x.active) === 1);
@@ -2619,7 +2673,10 @@ async function handle(req, env) {
     "/v2/patches",
     "/v2/patch/authorize-download",
     "/v2/patch/download",
-    "/v2/patch/authorize-apply"
+    "/v2/patch/authorize-apply",
+    "/v2/replacement-files",
+    "/v2/replacement/authorize-download",
+    "/v2/replacement/download"
   ];
   if (publicPaths.includes(path)) {
     const state = await getServerMode(env);
@@ -2634,6 +2691,9 @@ async function handle(req, env) {
   if (path === "/v2/patch/authorize-download" && method === "POST") return authorizeDownload(req, env);
   if (path === "/v2/patch/download" && method === "GET") return downloadPatch(req, env);
   if (path === "/v2/patch/authorize-apply" && method === "POST") return authorizePatchApply(req, env);
+  if (path === "/v2/replacement-files" && method === "GET") return listReplacementFiles(req, env);
+  if (path === "/v2/replacement/authorize-download" && method === "POST") return authorizeReplacementDownload(req, env);
+  if (path === "/v2/replacement/download" && method === "GET") return downloadReplacementFile(req, env);
 
   if (path.startsWith("/admin/api/")) {
     if (!(await admin(req, env))) return json({ error: "unauthorized" }, 401);
