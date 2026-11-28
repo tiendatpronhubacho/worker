@@ -37,4 +37,4 @@ jobs:
           name: ipa-device-db-backup
           path: ipa-device-db-backup.sql
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
