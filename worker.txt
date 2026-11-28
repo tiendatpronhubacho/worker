@@ -236,15 +236,61 @@ function withCors(response, req, env) {
   return new Response(response.body, { status: response.status, headers: h });
 }
 
+let adminAuthSchemaPromise;
+
+async function ensureAdminAuthSchema(env) {
+  if (!adminAuthSchemaPromise) {
+    adminAuthSchemaPromise = env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS admin_auth_attempts (
+        ip_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `).run().catch(error => {
+      adminAuthSchemaPromise = null;
+      throw error;
+    });
+  }
+  await adminAuthSchemaPromise;
+}
+
 async function admin(req, env) {
+  if (typeof env.ADMIN_TOKEN !== "string" || !env.ADMIN_TOKEN) return false;
+
+  // Durable per-IP throttling: at most 8 failed Admin API attempts per 15 minutes.
+  // Store only a SHA-256 digest of the source IP, never the raw address.
+  await ensureAdminAuthSchema(env);
+  const sourceIP = req.headers.get("CF-Connecting-IP") || "unknown";
+  const ipHash = await sha256("admin-auth-ip:" + sourceIP);
+  const timestamp = now();
+  const recent = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM admin_auth_attempts WHERE ip_hash=? AND created_at>?"
+  ).bind(ipHash, timestamp - 900).first();
+
+  if (Number(recent?.n || 0) >= 8) return false;
+
   const header = req.headers.get("Authorization") || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!env.ADMIN_TOKEN || !token || token.length !== env.ADMIN_TOKEN.length) return false;
-  let diff = 0;
-  for (let i = 0; i < token.length; i++) {
-    diff |= token.charCodeAt(i) ^ env.ADMIN_TOKEN.charCodeAt(i);
+  const expected = env.ADMIN_TOKEN;
+  if (token.length > 4096 || expected.length > 4096) return false;
+
+  // Constant-time comparison over the longer length; length mismatch is folded
+  // into diff rather than returning before the character comparison.
+  const length = Math.max(token.length, expected.length);
+  let diff = token.length ^ expected.length;
+  for (let i = 0; i < length; i++) {
+    diff |= (token.charCodeAt(i) || 0) ^ (expected.charCodeAt(i) || 0);
   }
-  return diff === 0;
+
+  if (diff !== 0) {
+    await env.DB.prepare(
+      "INSERT INTO admin_auth_attempts(ip_hash,created_at) VALUES(?,?)"
+    ).bind(ipHash, timestamp).run();
+    return false;
+  }
+
+  // Successful authentication clears this IP's failed-attempt counter.
+  await env.DB.prepare("DELETE FROM admin_auth_attempts WHERE ip_hash=?").bind(ipHash).run();
+  return true;
 }
 
 async function body(req) {
