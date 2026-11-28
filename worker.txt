@@ -893,6 +893,34 @@ async function rollbackDownloadTicket(env, ticketId) {
 
 // ---------- Public patch API ----------
 
+let patchManifestSigningKeyPromise;
+
+async function signPatchManifest(env, payload) {
+  if (typeof env.PATCH_MANIFEST_PRIVATE_KEY !== "string" || !env.PATCH_MANIFEST_PRIVATE_KEY) {
+    throw new Error("patch_manifest_signing_key_missing");
+  }
+  if (!patchManifestSigningKeyPromise) {
+    patchManifestSigningKeyPromise = crypto.subtle.importKey(
+      "pkcs8",
+      fromB64(env.PATCH_MANIFEST_PRIVATE_KEY),
+      { name: "Ed25519" },
+      false,
+      ["sign"]
+    ).catch(error => {
+      patchManifestSigningKeyPromise = null;
+      throw error;
+    });
+  }
+  const key = await patchManifestSigningKeyPromise;
+  const signedPayload = encoder.encode(JSON.stringify(payload));
+  const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", key, signedPayload));
+  return json({
+    ok: true,
+    signedPayload: b64url(signedPayload),
+    signature: b64url(signature)
+  });
+}
+
 async function listPatches(req, env) {
   const url = new URL(req.url);
   const target = url.searchParams.get("target") || "3106";
@@ -905,7 +933,13 @@ async function listPatches(req, env) {
   const { results } = await env.DB.prepare(
     "SELECT id,name,version,channel,target,category,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?) OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)) ORDER BY created_at DESC LIMIT 50"
   ).bind(target, channel, official.id).all();
-  return json({ ok: true, patches: results });
+
+  try {
+    return await signPatchManifest(env, { ok: true, patches: results });
+  } catch (error) {
+    console.error("patch-manifest-signing-failed", String(error));
+    return json({ ok: false, error: "manifest_signing_unavailable" }, 503);
+  }
 }
 
 async function authorizeDownload(req, env) {
