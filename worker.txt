@@ -2554,8 +2554,6 @@ async function handle(req, env) {
         musicVolume:Math.max(0,Math.min(1,Number(t.musicVolume ?? 0.5))),
         musicURL:String(t.musicURL || "").slice(0,2048),
         subtitle:String(t.subtitle || "").slice(0,80),
-        announcementEnabled:t.announcementEnabled === true,
-        announcement:String(t.announcement || "").slice(0,240),
         backgroundURL:String(t.backgroundURL || "").slice(0,2048),
         backgroundType:t.backgroundType === "video" ? "video" : "image",
         homeBackgroundURL:String(t.homeBackgroundURL || "").slice(0,2048),
