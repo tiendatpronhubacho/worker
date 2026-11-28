@@ -2034,8 +2034,8 @@ async function login(){
     await loadAll();
     await loadServerState();
     await loadPatches();
-    await loadReplacementFiles();
     await loadOfficialIPA();
+    await loadReplacementFiles();
     await loadTheme();
   }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
 }
