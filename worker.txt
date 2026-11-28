@@ -2653,13 +2653,13 @@ function previewTheme(){
   'https://raw.githubusercontent.com/tiendatpronhubacho/Top1-Make/main/ThreeOneOSSix/Assets.xcassets/background_settings.imageset/background_settings.jpg'
  ];
  const remoteRaw=urls[themePreviewPage]||'',raw=remoteRaw||builtin[themePreviewPage],type=remoteRaw?(types[themePreviewPage]||'image'):'image';
- const accent=t.accent||'#ffffff',card=t.cardColor||'#ffffff',border=t.cardBorderColor||'#ffffff';
+ const accent=t.accent||'#ffffff',cardFillColor=t.cardColor||'#ffffff',border=t.cardBorderColor||'#ffffff';
  const text=t.primaryTextColor||'#ffffff',muted=t.secondaryTextColor||'#b3b3b3';
  const button=t.buttonColor||'#22c55e',buttonText=t.buttonTextColor||'#000000',icon=t.iconColor||accent;
  const radius=t.cardShape==='square'?0:(t.cardShape==='capsule'?999:(t.cardCornerRadius??16));
  const buttonRadius=t.buttonCornerRadius??16,bw=t.cardBorderWidth??0.7;
  const opacity=t.cardOpacity??0.1,pad=t.cardPadding??16,shadow=t.cardShadowRadius??0;
- const cardStyle='background:rgba('+hexRGB(card)+','+opacity+');border:'+bw+'px solid '+border+';border-radius:'+radius+'px;padding:'+pad+'px;color:'+text+';margin:8px 0;box-shadow:0 4px '+shadow+'px '+(t.cardShadowColor||'#000000');
+ const cardStyle='background:rgba('+hexRGB(cardFillColor)+','+opacity+');border:'+bw+'px solid '+border+';border-radius:'+radius+'px;padding:'+pad+'px;color:'+text+';margin:8px 0;box-shadow:0 4px '+shadow+'px '+(t.cardShadowColor||'#000000');
  const buttonStyle='background:'+button+';color:'+buttonText+';border:0;border-radius:'+buttonRadius+'px;padding:9px 12px;text-align:center;font-weight:800;width:100%';
  const switchHTML=(on)=>'<span style="display:inline-flex;vertical-align:middle;align-items:center;width:'+t.patchSwitchWidth+'px;height:'+t.patchSwitchHeight+'px;border-radius:99px;background:'+(on?(t.patchOnTrackColor||accent):(t.patchOffTrackColor||'#ffffff'))+';padding:3px;box-sizing:border-box;justify-content:'+(on?'flex-end':'flex-start')+'"><i style="display:block;width:'+(t.patchSwitchHeight-6)+'px;height:'+(t.patchSwitchHeight-6)+'px;border-radius:50%;background:'+(on?(t.patchOnKnobColor||'#000000'):(t.patchOffKnobColor||'#ffffff'))+'"></i></span>';
  const overlay=t.overlay??0.2,overlayRGB=hexRGB(t.backgroundOverlayColor||'#000000');
