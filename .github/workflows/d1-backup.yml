@@ -2,6 +2,8 @@ name: Backup Cloudflare D1
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * *"
 
 permissions:
   contents: read
