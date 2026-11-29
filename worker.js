@@ -700,8 +700,9 @@ async function issueChallenge(req, env) {
     "INSERT INTO challenge_ip_attempts(ip_hash,created_at) VALUES(?,?)"
   ).bind(ipHash, t).run();
 
-  // Periodically prune old hashed-IP records to keep the table bounded.
-  if (t % 600 < 2) {
+  // Opportunistically prune old hashed-IP records during a wider window each minute.
+  // Cleanup is best-effort; old rows do not affect the rolling 60-second limit.
+  if (t % 60 < 10) {
     await env.DB.prepare("DELETE FROM challenge_ip_attempts WHERE created_at<?")
       .bind(t - 3600).run();
   }
