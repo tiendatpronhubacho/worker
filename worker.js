@@ -2599,25 +2599,72 @@ async function handle(req, env) {
     const raw = url.searchParams.get("url") || "";
     let mediaURL;
     try { mediaURL = new URL(raw); } catch { return json({error:"invalid_media_url"},400); }
-    const expectedPath = `/${ghRepo(env)}/releases/download/`;
-    if (mediaURL.protocol !== "https:" || mediaURL.hostname !== "github.com" || !mediaURL.pathname.startsWith(expectedPath)) {
+
+    // Theme videos are stored as assets in a private GitHub repository.
+    // Validate the canonical release URL, then resolve/download the asset
+    // through the authenticated GitHub API instead of fetching browser_download_url anonymously.
+    const repoParts = ghRepo(env).split("/");
+    const pathParts = mediaURL.pathname.split("/").filter(Boolean);
+    let decodedParts;
+    try { decodedParts = pathParts.map(part => decodeURIComponent(part)); }
+    catch { return json({error:"invalid_media_url"},400); }
+    if (
+      mediaURL.protocol !== "https:" ||
+      mediaURL.hostname !== "github.com" ||
+      mediaURL.port ||
+      mediaURL.username ||
+      mediaURL.password ||
+      decodedParts.length !== 5 ||
+      decodedParts[0].toLowerCase() !== repoParts[0].toLowerCase() ||
+      decodedParts[1].toLowerCase() !== repoParts[1].toLowerCase() ||
+      decodedParts[2] !== "releases" ||
+      decodedParts[3] !== "download" ||
+      !/^theme-bg-[0-9a-f-]{36}$/i.test(decodedParts[4]) ||
+      !/\.mp4$/i.test(decodedParts[5] || "")
+    ) {
       return json({error:"media_url_not_allowed"},400);
     }
-    const headers = new Headers();
+
+    const tag = decodedParts[4];
+    const filename = decodedParts[5];
+    const releaseResponse = await fetch(
+      `https://api.github.com/repos/${ghRepo(env)}/releases/tags/${encodeURIComponent(tag)}`,
+      { headers: await ghHeaders(env) }
+    );
+    if (releaseResponse.status === 404) return json({error:"media_release_not_found"},404);
+    if (!releaseResponse.ok) {
+      console.error("theme-media-release-lookup-failed", releaseResponse.status);
+      return json({error:"media_release_lookup_failed"},502);
+    }
+    const release = await releaseResponse.json();
+    const asset = Array.isArray(release.assets)
+      ? release.assets.find(item => item.name === filename)
+      : null;
+    if (!asset || !Number.isSafeInteger(Number(asset.id))) return json({error:"media_asset_not_found"},404);
+
+    const downloadHeaders = await ghHeaders(env, "application/octet-stream");
     const range = req.headers.get("Range");
-    if (range) headers.set("Range", range);
-    headers.set("Accept-Encoding","identity");
-    const upstream = await fetch(mediaURL.toString(), {headers, redirect:"follow"});
-    if (!upstream.ok && upstream.status !== 206) return new Response(null,{status:upstream.status});
+    if (range) downloadHeaders["Range"] = range;
+    downloadHeaders["Accept-Encoding"] = "identity";
+    const upstream = await fetch(
+      `https://api.github.com/repos/${ghRepo(env)}/releases/assets/${Number(asset.id)}`,
+      { method:"GET", headers:downloadHeaders, redirect:"follow" }
+    );
+    if (!upstream.ok && upstream.status !== 206) {
+      console.error("theme-media-download-failed", upstream.status);
+      return new Response(null,{status:upstream.status === 416 ? 416 : 502});
+    }
+
     const responseHeaders = new Headers();
     for (const key of ["content-length","content-range","accept-ranges","last-modified","etag"]) {
       const value = upstream.headers.get(key);
       if (value) responseHeaders.set(key,value);
     }
-    responseHeaders.set("Content-Type","video/mp4");
-    responseHeaders.set("Content-Disposition","inline");
-    responseHeaders.set("Cache-Control","public, max-age=3600");
-    responseHeaders.set("Access-Control-Allow-Origin","*");
+    responseHeaders.set("Content-Type", asset.content_type || "video/mp4");
+    responseHeaders.set("Content-Disposition", "inline");
+    responseHeaders.set("Cache-Control", "public, max-age=3600");
+    responseHeaders.set("Access-Control-Allow-Origin", "*");
+    responseHeaders.set("Accept-Ranges", "bytes");
     return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
   }
 
