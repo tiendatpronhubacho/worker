@@ -2614,7 +2614,7 @@ async function handle(req, env) {
       mediaURL.port ||
       mediaURL.username ||
       mediaURL.password ||
-      decodedParts.length !== 5 ||
+      decodedParts.length !== 6 ||
       decodedParts[0].toLowerCase() !== repoParts[0].toLowerCase() ||
       decodedParts[1].toLowerCase() !== repoParts[1].toLowerCase() ||
       decodedParts[2] !== "releases" ||
