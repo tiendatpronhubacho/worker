@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
     paths:
+      - worker.js
+      - worker.txt
+      - .github/workflows/worker-check.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - worker.js
       - worker.txt
       - .github/workflows/worker-check.yml
   workflow_dispatch:
@@ -16,5 +23,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - name: Check Worker JavaScript syntax
+      - name: Check deployed Worker JavaScript syntax
+        run: node --check --input-type=module < worker.js
+      - name: Check legacy Worker text syntax
         run: node --check --input-type=module < worker.txt
