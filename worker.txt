@@ -2837,12 +2837,56 @@ async function handle(req, env) {
     if (mediaURL.protocol !== "https:" || mediaURL.hostname !== "github.com" || !mediaURL.pathname.startsWith(expectedPath)) {
       return json({error:"media_url_not_allowed"},400);
     }
-    const headers = new Headers();
+
+    // Resolve the private GitHub release asset through the authenticated API.
+    // Direct github.com/releases/download URLs do not work for private repos.
+    const assetPath = mediaURL.pathname.slice(expectedPath.length);
+    const pathParts = assetPath.split("/");
+    if (pathParts.length !== 2 || !pathParts[0] || !pathParts[1]) {
+      return json({error:"invalid_media_asset_path"},400);
+    }
+    let tag, assetName;
+    try {
+      tag = decodeURIComponent(pathParts[0]);
+      assetName = decodeURIComponent(pathParts[1]);
+    } catch {
+      return json({error:"invalid_media_asset_path"},400);
+    }
+
+    let releaseResponse;
+    try {
+      releaseResponse = await fetch(
+        `https://api.github.com/repos/${ghRepo(env)}/releases/tags/${encodeURIComponent(tag)}`,
+        {headers: await ghHeaders(env)}
+      );
+    } catch {
+      return json({error:"github_release_unavailable"},502);
+    }
+    if (!releaseResponse.ok) {
+      return json({error:"github_release_lookup_failed",status:releaseResponse.status},502);
+    }
+    const release = await releaseResponse.json();
+    const asset = (release.assets || []).find(item => item.name === assetName);
+    if (!asset) return json({error:"github_media_asset_not_found"},404);
+
+    const assetHeaders = new Headers(await ghHeaders(env,"application/octet-stream"));
     const range = req.headers.get("Range");
-    if (range) headers.set("Range", range);
-    headers.set("Accept-Encoding","identity");
-    const upstream = await fetch(mediaURL.toString(), {headers, redirect:"follow"});
-    if (!upstream.ok && upstream.status !== 206) return new Response(null,{status:upstream.status});
+    if (range) assetHeaders.set("Range",range);
+    assetHeaders.set("Accept-Encoding","identity");
+
+    let upstream;
+    try {
+      upstream = await fetch(
+        `https://api.github.com/repos/${ghRepo(env)}/releases/assets/${asset.id}`,
+        {method:"GET",headers:assetHeaders,redirect:"follow"}
+      );
+    } catch {
+      return json({error:"github_media_download_failed"},502);
+    }
+    if (!upstream.ok && upstream.status !== 206) {
+      return json({error:"github_media_download_failed",status:upstream.status},502);
+    }
+
     const responseHeaders = new Headers();
     for (const key of ["content-length","content-range","accept-ranges","last-modified","etag"]) {
       const value = upstream.headers.get(key);
@@ -2850,7 +2894,7 @@ async function handle(req, env) {
     }
     responseHeaders.set("Content-Type","video/mp4");
     responseHeaders.set("Content-Disposition","inline");
-    responseHeaders.set("Cache-Control","public, max-age=3600");
+    responseHeaders.set("Cache-Control","private, max-age=3600");
     responseHeaders.set("Access-Control-Allow-Origin","*");
     return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
   }
