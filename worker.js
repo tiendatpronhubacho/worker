@@ -429,6 +429,17 @@ async function ensureChallengesSchema(env) {
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_challenges_hash ON license_challenges(challenge_hash, device_id, action)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_challenges_device ON license_challenges(device_id, created_at)").run();
   }
+
+  // Store only a one-way digest of the Cloudflare source IP for challenge throttling.
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS challenge_ip_attempts (
+      ip_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )
+  `).run();
+  await env.DB.prepare(
+    "CREATE INDEX IF NOT EXISTS idx_challenge_ip_attempts_recent ON challenge_ip_attempts(ip_hash, created_at)"
+  ).run();
 }
 
 async function ensureLicenseMetadata(env) {
@@ -674,6 +685,26 @@ async function issueChallenge(req, env) {
     throw e;
   }
   if ((recent?.n || 0) >= 12) return json({ ok: false, error: "rate_limited" }, 429);
+
+  // Additional per-IP limit: 60 challenges per rolling 60 seconds.
+  // Cloudflare supplies CF-Connecting-IP; persist only its SHA-256 digest.
+  const sourceIP = req.headers.get("CF-Connecting-IP") || "unknown";
+  const ipHash = await sha256("license-challenge-ip:" + sourceIP);
+  const recentByIP = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM challenge_ip_attempts WHERE ip_hash=? AND created_at>?"
+  ).bind(ipHash, t - 60).first();
+  if (Number(recentByIP?.n || 0) >= 60) {
+    return json({ ok: false, error: "rate_limited_ip" }, 429);
+  }
+  await env.DB.prepare(
+    "INSERT INTO challenge_ip_attempts(ip_hash,created_at) VALUES(?,?)"
+  ).bind(ipHash, t).run();
+
+  // Periodically prune old hashed-IP records to keep the table bounded.
+  if (t % 600 < 2) {
+    await env.DB.prepare("DELETE FROM challenge_ip_attempts WHERE created_at<?")
+      .bind(t - 3600).run();
+  }
 
   const challenge = b64url(crypto.getRandomValues(new Uint8Array(32)));
   try {
