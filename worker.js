@@ -1693,10 +1693,10 @@ section,.stat{background:#fff;border:1px solid #dce3ed;border-radius:16px;paddin
 .small{font-size:12px;color:#64748b;overflow-wrap:anywhere}
 input,select,button{font:inherit;padding:11px 12px;border:1px solid #cbd5e1;border-radius:10px;margin:3px;max-width:100%}
 input,select{background:#fff;color:#172033}
-button{background:#172033;color:#fff;cursor:pointer}
+button{background:rgba(255,255,255,.03);color:#fff;border:1px solid rgba(255,255,255,.12);backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none;cursor:pointer}
 button:disabled{opacity:.5;cursor:not-allowed}
-.secondary{background:#fff;color:#172033}
-.danger{background:#9f1239}
+.secondary{background:rgba(255,255,255,.02);color:#fff}
+.danger{background:rgba(159,18,57,.08)}
 .good{color:#047857;font-weight:700}
 .bad{color:#be123c;font-weight:700}
 .row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
