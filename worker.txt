@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -552,6 +552,16 @@ async function ensureReplacementFilesSchema(env) {
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_replacement_files_active ON replacement_files(active, bundle_id, official_ipa_id, created_at)").run();
 }
 
+async function ensureLicenseUISchema(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS ui_config (
+      id TEXT PRIMARY KEY,
+      config_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `).run();
+}
+
 async function ensureAllSchemas(env) {
 
   try {
@@ -560,6 +570,7 @@ async function ensureAllSchemas(env) {
     await ensureDevicesSchema(env);
     await ensureChallengesSchema(env);
     await ensureServerSettings(env);
+    await ensureLicenseUISchema(env);
     await ensurePatchSchema(env);
     await ensureOfficialIPASchema(env);
     await ensureReplacementFilesSchema(env);
@@ -1876,6 +1887,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')">📦 Upload Patch</button>
   <button class="tab-btn" id="tabBtn-ipa" onclick="showTab('ipa')">🛡️ IPA chính thức</button>
 <button class="tab-btn" id="tabBtn-theme" onclick="showTab('theme')">🎨 Quản lý giao diện</button>
+  <button class="tab-btn" id="tabBtn-loadui" onclick="showTab('loadui')">🖼️ Giao diện Load</button>
+  <button class="tab-btn" id="tabBtn-keyui" onclick="showTab('keyui')">🔑 Giao diện Key</button>
 </nav>
 
 <div id="tab-system" class="tab-panel active">
@@ -2028,6 +2041,31 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <label>Màu đổ bóng<input id="themeCardShadowColor" type="color" value="#000000" oninput="previewTheme()"></label>
 <label>Đệm bên trong thẻ <span id="themeCardPaddingValue">16 px</span><input id="themeCardPadding" type="range" min="4" max="32" step="1" value="16" oninput="document.getElementById('themeCardPaddingValue').textContent=this.value+' px';previewTheme()"></label>
 <label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label><label>Tên tiêu đề màn hình Patch<input id="themePatchTitle" oninput="previewTheme()"></label><h3>Ghi chú hướng dẫn dưới danh mục Patch</h3><label>Dòng nhỏ dưới AIM<textarea id="themePatchAimNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn cài đặt và sử dụng AIM"></textarea></label><label>Dòng nhỏ dưới MOD<textarea id="themePatchModNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Ghi chú các bản MOD và cách bật"></textarea></label><label>Dòng nhỏ dưới ĐỊNH VỊ<textarea id="themePatchLocationNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn sử dụng tính năng định vị"></textarea></label><h3>Đổi tên Patch hiển thị</h3><p class="small">Tên mới chỉ áp dụng trong App, không đổi file gốc.</p><div id="themePatchNames" class="small">Đang tải...</div></section><section class="theme-preview-wrap"><h3>Xem trước iPhone · 3 trang thực tế</h3><div class="phone-frame"><div id="themePreview" class="phone-screen" style="position:relative"><video id="themePreviewVideo" class="hidden" muted autoplay loop playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none"></video><div id="themePreviewContent" style="position:relative;z-index:1;height:100%;display:flex;flex-direction:column"><div style="display:flex;gap:4px;margin-bottom:12px"><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(0)">Trang chủ</button><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(1)">Tính năng</button><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(2)">Cài đặt</button></div><div id="previewPageBody" style="flex:1;overflow:hidden;text-align:left"></div><footer id="previewTabs" style="padding:10px 2px;text-align:center">Trang chủ　 Tính năng　 Cài đặt</footer></div></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span><h3>Lịch sử cấu hình · tối đa 30 phiên bản</h3><p class="small">Rollback sẽ tạo phiên bản mới từ cấu hình cũ, không xóa lịch sử.</p><button class="secondary" onclick="loadThemeHistory()">Làm mới lịch sử</button><div id="themeHistory" class="small">Chưa tải lịch sử.</div></section></div>
+<div id="tab-loadui" class="tab-panel">
+<section>
+  <div class="row spread"><h2>Quản lý giao diện Load</h2><button class="secondary" onclick="loadLicenseUIConfig()">Tải cấu hình</button></div>
+  <p class="small">Điều khiển riêng màn hình Load khi mở ứng dụng. Để trống URL nào thì ứng dụng dùng giao diện mặc định tương ứng.</p>
+  <label>Video nền Load (URL HTTPS MP4)<input id="loadVideoURL" type="url" placeholder="https://.../load-background.mp4" style="width:100%"></label>
+  <label>Ảnh nền Load (URL HTTPS)<input id="loadImageURL" type="url" placeholder="https://.../load-background.jpg" style="width:100%"></label>
+  <label>Logo Load (URL HTTPS)<input id="loadLogoURL" type="url" placeholder="https://.../logo.png" style="width:100%"></label>
+  <label>Độ phủ tối nền Load: <output id="loadOverlayOpacityValue">0.32</output><input id="loadOverlayOpacity" type="range" min="0" max="0.95" step="0.01" value="0.32" oninput="document.getElementById('loadOverlayOpacityValue').value=this.value"></label>
+  <div class="row"><button onclick="saveLicenseUIConfig()">Lưu giao diện Load</button><span id="loadUIStatus" class="small"></span></div>
+</section>
+</div>
+
+<div id="tab-keyui" class="tab-panel">
+<section>
+  <div class="row spread"><h2>Quản lý giao diện License Key</h2><button class="secondary" onclick="loadLicenseUIConfig()">Tải cấu hình</button></div>
+  <p class="small">Các thiết lập này áp dụng cho màn hình KÍCH HOẠT LICENSE trong ứng dụng iOS. Để trống URL nào thì dùng thành phần mặc định.</p>
+  <label>Video nền Key (URL HTTPS MP4)<input id="keyVideoURL" type="url" placeholder="https://.../key-background.mp4" style="width:100%"></label>
+  <label>Ảnh nền Key (URL HTTPS)<input id="keyImageURL" type="url" placeholder="https://.../key-background.jpg" style="width:100%"></label>
+  <label>Logo Key (URL HTTPS)<input id="keyLogoURL" type="url" placeholder="https://.../key-logo.png" style="width:100%"></label>
+  <label>Độ phủ tối toàn màn hình Key: <output id="keyOverlayOpacityValue">0.12</output><input id="keyOverlayOpacity" type="range" min="0" max="0.95" step="0.01" value="0.12" oninput="document.getElementById('keyOverlayOpacityValue').value=this.value"></label>
+  <label>Độ mờ khung nhập Key (0 = trong suốt, 1 = đục): <output id="keyCardOpacityValue">0.10</output><input id="keyCardOpacity" type="range" min="0" max="1" step="0.01" value="0.10" oninput="document.getElementById('keyCardOpacityValue').value=this.value"></label>
+  <div class="row"><button onclick="saveLicenseUIConfig()">Lưu giao diện Key</button><span id="keyUIStatus" class="small"></span></div>
+</section>
+</div>
+
 <div id="tab-ipa" class="tab-panel">
 <section>
   <div class="row spread"><h2>IPA chính thức</h2>
@@ -2075,7 +2113,7 @@ let searchTimer=null;
 document.getElementById('token').value=token;
 
 function showTab(name){
-  const allowed=['system','keys','patch','ipa','theme'];
+  const allowed=['system','keys','patch','ipa','theme','loadui','keyui'];
   if(!allowed.includes(name))name='system';
   for(const tab of allowed){
     document.getElementById('tab-'+tab).classList.toggle('active',tab===name);
@@ -2126,6 +2164,7 @@ async function login(){
     await loadOfficialIPA();
     await loadReplacementFiles();
     await loadTheme();
+    await loadLicenseUIConfig();
   }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
 }
 window.__adminDoLogin=login;
@@ -2782,6 +2821,29 @@ function setThemeEditorMode(mode){document.getElementById('themeDesignPanel').cl
 async function loadTheme(){try{const j=await api('/admin/api/theme');fillThemeConfig(j.draft||j.published||{});document.getElementById('themeStatus').textContent=j.hasDraft?'Có bản nháp':'Đã tải cấu hình';}catch(e){document.getElementById('themeStatus').textContent='Lỗi tải: '+e.message;}}
 async function loadThemeHistory(){const box=document.getElementById('themeHistory');try{const j=await api('/admin/api/theme/history');box.replaceChildren();if(!j.history.length){box.textContent='Chưa có phiên bản cũ.';return;}j.history.forEach(item=>{const row=document.createElement('div');row.style.cssText='display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid #e5e7eb';const info=document.createElement('span');info.textContent='v'+item.version+' · '+new Date(item.publishedAt*1000).toLocaleString('vi-VN')+(item.rollbackOf?' · rollback từ v'+item.rollbackOf:'');const btn=document.createElement('button');btn.className='secondary';btn.textContent='Khôi phục';btn.onclick=async()=>{if(!confirm('Khôi phục cấu hình v'+item.version+'? Hệ thống sẽ tạo phiên bản mới.'))return;try{const result=await api('/admin/api/theme','POST',{action:'rollback',version:item.version});document.getElementById('themeStatus').textContent='Đã rollback thành v'+result.publishedVersion;await loadTheme();await loadThemeHistory();alert('Đã khôi phục cấu hình. App sẽ nhận ở lần đồng bộ tiếp theo.');}catch(e){alert('Rollback lỗi: '+e.message);}};row.append(info,btn);box.appendChild(row);});}catch(e){box.textContent='Lỗi tải lịch sử: '+e.message;}}window.loadThemeHistory=loadThemeHistory;async function saveTheme(publish){try{const t=readThemeConfig();for(const key of ['homeBackgroundURL','featuresBackgroundURL','settingsBackgroundURL'])if(t[key]&&!t[key].toLowerCase().startsWith('https://'))throw Error('Ảnh/video nền phải dùng HTTPS');for(const [u,k] of [['homeBackgroundURL','homeBackgroundType'],['featuresBackgroundURL','featuresBackgroundType'],['settingsBackgroundURL','settingsBackgroundType']])if(t[k]==='video'&&t[u]&&!/\.mp4(?:$|[?#])/i.test(t[u]))throw Error('Video nền cần URL MP4');const j=await api('/admin/api/theme','POST',{action:publish?'publish':'draft',theme:t});document.getElementById('themeStatus').textContent=publish?'Đã xuất bản phiên bản '+j.publishedVersion:'Đã lưu bản nháp';alert(publish?'Đã xuất bản giao diện.':'Đã lưu bản nháp.');}catch(e){alert('Lỗi: '+e.message);}}
 window.loadTheme=loadTheme;window.saveTheme=saveTheme;window.loadThemeHistory=loadThemeHistory;window.previewTheme=previewTheme;window.setThemeEditorMode=setThemeEditorMode;
+async function loadLicenseUIConfig(){
+  for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Đang tải...';
+  try{
+    const j=await api('/admin/api/ui-config');
+    const c=j.config||{};
+    for(const key of ['loadVideoURL','loadImageURL','loadLogoURL','keyVideoURL','keyImageURL','keyLogoURL'])document.getElementById(key).value=c[key]||'';
+    const values={loadOverlayOpacity:c.loadOverlayOpacity??0.32,keyOverlayOpacity:c.keyOverlayOpacity??0.12,keyCardOpacity:c.keyCardOpacity??0.10};
+    for(const [key,value] of Object.entries(values)){document.getElementById(key).value=value;document.getElementById(key+'Value').value=String(value);}
+    for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Đã tải cấu hình.';
+  }catch(e){for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Lỗi tải: '+e.message;}
+}
+async function saveLicenseUIConfig(){
+  const config={};
+  for(const key of ['loadVideoURL','loadImageURL','loadLogoURL','keyVideoURL','keyImageURL','keyLogoURL'])config[key]=document.getElementById(key).value.trim();
+  for(const key of ['loadOverlayOpacity','keyOverlayOpacity','keyCardOpacity'])config[key]=Number(document.getElementById(key).value);
+  for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Đang lưu...';
+  try{
+    await api('/admin/api/ui-config','PUT',config);
+    for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Đã lưu. App nhận cấu hình ở lần đồng bộ tiếp theo.';
+  }catch(e){for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Lỗi lưu: '+e.message;}
+}
+window.loadLicenseUIConfig=loadLicenseUIConfig;
+window.saveLicenseUIConfig=saveLicenseUIConfig;
 window.copyNewKey=copyNewKey;
 
 try{showTab(sessionStorage.getItem('ipa_admin_tab')||'system');}catch{showTab('system');}
@@ -2899,6 +2961,13 @@ async function handle(req, env) {
     return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
   }
 
+  if (path === "/v1/ui-config" && method === "GET") {
+    const row = await env.DB.prepare("SELECT config_json FROM ui_config WHERE id='default'").first();
+    let config = {};
+    try { config = row?.config_json ? JSON.parse(row.config_json) : {}; } catch {}
+    return json({ok:true,config});
+  }
+
   if (path === "/v2/theme" && method === "GET") {
     const row = await env.DB.prepare("SELECT setting_value FROM server_settings WHERE setting_key='theme_published'").first();
     let theme = null;
@@ -2956,6 +3025,32 @@ async function handle(req, env) {
   if (path.startsWith("/admin/api/")) {
     if (!(await admin(req, env))) return json({ error: "unauthorized" }, 401);
 
+    if (path === "/admin/api/ui-config" && method === "GET") {
+      const row = await env.DB.prepare("SELECT config_json,updated_at FROM ui_config WHERE id='default'").first();
+      let config = {};
+      try { config = row?.config_json ? JSON.parse(row.config_json) : {}; } catch {}
+      return json({config,updatedAt:row?.updated_at || null});
+    }
+    if (path === "/admin/api/ui-config" && method === "PUT") {
+      const b = await body(req);
+      if (!b || typeof b !== "object" || Array.isArray(b)) return json({error:"invalid_config"},400);
+      const keys = ["loadVideoURL","loadImageURL","loadLogoURL","keyVideoURL","keyImageURL","keyLogoURL"];
+      const config = {};
+      for (const key of keys) {
+        const value = String(b[key] || "").trim();
+        if (value && (value.length > 2048 || !/^https:\/\//i.test(value))) return json({error:"invalid_https_url",field:key},400);
+        config[key] = value;
+      }
+      for (const key of ["loadOverlayOpacity","keyOverlayOpacity","keyCardOpacity"]) {
+        const value = Number(b[key]);
+        const maxOpacity = key === "keyCardOpacity" ? 1 : 0.95;
+        if (!Number.isFinite(value) || value < 0 || value > maxOpacity) return json({error:"invalid_opacity",field:key},400);
+        config[key] = value;
+      }
+      await env.DB.prepare("INSERT INTO ui_config(id,config_json,updated_at) VALUES('default',?,?) ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json,updated_at=excluded.updated_at")
+        .bind(JSON.stringify(config),now()).run();
+      return json({ok:true,config});
+    }
     if (path === "/admin/api/theme/upload" && method === "POST") {
       const filenameRaw = url.searchParams.get("filename") || "background";
       const filename = filenameRaw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0,100);
