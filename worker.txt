@@ -2904,6 +2904,8 @@ function previewTheme(){
      html+=card('<div style="font-size:10px;color:'+muted+'">Danh sách Patch được lấy từ máy chủ khi ứng dụng tải dữ liệu</div>');
    }
    body.innerHTML=html;
+ }else if(themePreviewPage>=3){
+   body.innerHTML=heading;
  }else{
    body.innerHTML=heading+
     card('<b>TIENDAT IPA</b><div style="color:'+muted+';font-size:11px;margin-top:4px">Phiên bản 2.0</div>')+
