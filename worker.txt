@@ -2130,6 +2130,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <button type="button" class="secondary" onclick="studioAddElement('card')">＋ Thẻ</button>
   <button type="button" class="secondary" onclick="studioAddElement('image')">＋ Ảnh URL</button>
   <button type="button" class="secondary" onclick="studioAddElement('spacer')">＋ Khoảng trống</button>
+  <button type="button" class="secondary" onclick="studioExportJSON()">⇩ Xuất JSON</button>
+  <button type="button" class="secondary" onclick="document.getElementById('studioImportFile').click()">⇧ Nhập JSON</button>
+  <input id="studioImportFile" class="hidden" type="file" accept=".json,application/json" onchange="studioImportJSON(this)">
  </div>
  <div class="studio-columns">
   <div><b>Màn hình & lớp</b><div id="studioLayers"></div><div class="studio-screen-actions"><button type="button" class="secondary" onclick="studioRenameScreen()">Đổi tên màn hình</button><button type="button" class="danger" onclick="studioDeleteScreen()">Xóa màn hình</button></div><p class="small">Chọn màn hình ở danh sách để chỉnh sửa. Màn hình mới sẽ xuất hiện thành tab riêng trong app.</p></div>
@@ -2924,6 +2927,33 @@ function previewTheme(){
 
 let studioDocument={screens:[{id:'home',name:'Trang chủ',elements:[]},{id:'features',name:'Tính năng',elements:[]},{id:'settings',name:'Cài đặt',elements:[]}]};
 let studioSelectedId=null;
+function studioExportJSON(){
+ const theme=readThemeConfig();
+ const payload={schemaVersion:1,appName:'IpaProxy',theme:{appearance:'dark',accent:theme.accent||'#59B8FF',background:theme.backgroundColor||'#090C14',surface:theme.cardColor||'#131724',cornerRadius:theme.cardCornerRadius||18},studioDocument:studioDocument};
+ const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json;charset=utf-8'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ipaproxy-design.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
+async function studioImportJSON(input){
+ const file=input&&input.files&&input.files[0];if(!file)return;
+ try{
+  if(file.size>2*1024*1024)throw Error('File JSON tối đa 2 MB.');
+  const data=JSON.parse(await file.text()),source=data.studioDocument||data;
+  if(!Array.isArray(source.screens)||source.screens.length<1||source.screens.length>30)throw Error('JSON phải có từ 1 đến 30 màn hình.');
+  const allowed=['text','button','card','image','spacer'];
+  const screens=source.screens.map((screen,index)=>{
+   if(!screen||!Array.isArray(screen.elements)||screen.elements.length>100)throw Error('Mỗi màn hình tối đa 100 thành phần.');
+   return {id:String(screen.id||('screen_'+index)).slice(0,80),name:String(screen.name||('Màn hình '+(index+1))).slice(0,40),elements:screen.elements.map((el,i)=>{
+    if(!el||!allowed.includes(el.type))throw Error('Loại thành phần JSON không hợp lệ.');
+    const url=String(el.url||'');if(url&&!url.startsWith('https://'))throw Error('URL ảnh phải dùng HTTPS.');
+    const num=(v,d,min,max)=>Math.max(min,Math.min(max,Number.isFinite(Number(v))?Number(v):d));
+    return {id:String(el.id||('element_'+i)).slice(0,80),type:el.type,text:String(el.text||'').slice(0,500),url,fontSize:num(el.fontSize,15,8,48),color:String(el.color||'#FFFFFF').slice(0,32),background:String(el.background||'transparent').slice(0,32),action:String(el.action||'').slice(0,300),alignment:['leading','center','trailing'].includes(el.alignment)?el.alignment:'leading',padding:num(el.padding,12,0,64),radius:num(el.radius,12,0,64),width:num(el.width,0,0,1000),height:num(el.height,0,0,1200),opacity:num(el.opacity,1,0,1)};
+   })};
+  });
+  studioDocument={screens};themePreviewPage=0;studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();
+  alert('Đã nhập '+screens.length+' màn hình từ JSON. Nhấn Lưu bản nháp hoặc Xuất bản để lưu cấu hình.');
+ }catch(e){alert('Không nhập được JSON: '+e.message);}
+ finally{input.value='';}
+}
 function studioCurrentScreen(){return studioDocument.screens[Math.max(0,themePreviewPage)]||null;}
 function studioRenameScreen(){
  const screen=studioCurrentScreen();if(!screen)return;
