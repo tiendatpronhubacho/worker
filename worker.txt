@@ -2924,7 +2924,7 @@ function previewTheme(){
 
 let studioDocument={screens:[{id:'home',name:'Trang chủ',elements:[]},{id:'features',name:'Tính năng',elements:[]},{id:'settings',name:'Cài đặt',elements:[]}]};
 let studioSelectedId=null;
-function studioCurrentScreen(){return studioDocument.screens[Math.max(0,themePreviewPage)]||studioDocument.screens[0];}
+function studioCurrentScreen(){return studioDocument.screens[Math.max(0,themePreviewPage)]||null;}
 function studioRenameScreen(){
  const screen=studioCurrentScreen();if(!screen)return;
  const name=prompt('Tên màn hình mới:',screen.name);if(name===null)return;
