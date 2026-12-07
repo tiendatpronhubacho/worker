@@ -1866,6 +1866,49 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .tab-panel>section{margin-top:12px}
 @media(max-width:650px){body{padding:10px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:13px}.item-head{display:block}}
 .visual-editor-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0;padding:10px;background:#0f172a;color:#fff;border-radius:12px}.visual-editor-tools button{margin:0}.visual-editor-tools .hint{font-size:12px;opacity:.8;flex:1;min-width:160px}.phone-frame{width:min(360px,100%);padding:9px;border:2px solid #334155;box-shadow:0 12px 34px #0f172a30}.phone-screen{height: min(680px,75vh);min-height:500px;touch-action:pan-y}.phone-screen [data-visual-key]{position:relative;cursor:grab;outline:1px dashed transparent;outline-offset:2px;touch-action:pan-y}.phone-screen [data-visual-key].visual-selected{outline:2px solid #38bdf8!important;outline-offset:2px;z-index:8}.phone-screen [data-visual-key]:active{cursor:grabbing}#themePreviewSection .phone-frame{width:min(390px,100%);padding:9px;border:2px solid #334155;box-shadow:0 12px 34px #0f172a30}#themePreviewSection .phone-screen{height:min(690px,70vh);min-height:510px;touch-action:pan-y}#visualSelection{font-size:12px;font-weight:700;color:#0369a1;margin:6px 0}@media(max-width:700px){body{padding:8px}.tab-nav{grid-template-columns:repeat(2,minmax(0,1fr));position:sticky;top:0;z-index:20;background:#eef2f7;padding:5px 0}.tab-btn{font-size:13px;padding:11px 5px}.theme-grid{display:flex;flex-direction:column}.theme-preview-wrap{order:-1}.phone-frame{width:min(390px,100%)}.phone-screen{height: min(690px,70vh);min-height:510px}.visual-editor-tools{position:sticky;top:48px;z-index:12}}.theme-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.theme-grid section{margin:0 0 12px}.theme-grid label{display:block;margin:10px 0}.theme-grid label input{display:block;width:100%}.phone-frame{width:280px;max-width:100%;margin:10px auto;padding:8px;border-radius:32px;background:#111827}.phone-screen{height:520px;border-radius:25px;padding:25px 15px;color:white;background:linear-gradient(#18202c,#050505);overflow:hidden}.theme-preview-wrap{grid-column:1/-1}@media(max-width:700px){.theme-grid{grid-template-columns:1fr}.theme-preview-wrap{grid-column:auto}}
+
+/* Visual Builder workspace refresh */
+.tab-nav{display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:8px 2px;margin:12px 0;background:transparent}
+.tab-nav::-webkit-scrollbar{display:none}
+.tab-btn{flex:0 0 auto;white-space:nowrap;min-width:max-content;padding:12px 16px;border-radius:13px}
+#tab-theme>section:first-child{background:linear-gradient(135deg,#111827,#26344d);color:#f8fafc;border:0;padding:20px}
+#tab-theme>section:first-child .small{color:#cbd5e1}
+#tab-theme>section:first-child .row{gap:10px}
+#tab-theme>section:first-child button{border-radius:12px;padding:12px 18px;background:#38bdf8;color:#082f49;font-weight:800}
+#tab-theme>section:first-child button.secondary{background:#334155;color:#fff}
+.theme-grid{display:grid;grid-template-columns:minmax(260px,.82fr) minmax(340px,1.18fr);gap:16px;align-items:start}
+#themeDesignPanel,#themeStylePanel{min-width:0;border-radius:18px;padding:18px;background:#fff;border:1px solid #dbe3ef;box-shadow:0 8px 26px #0f172a0a}
+#themeDesignPanel h3,#themeStylePanel h3{font-size:15px;color:#0f172a}
+#themeComponents{display:grid;gap:8px}
+#themeComponents button{width:100%;text-align:left;border-radius:12px;background:#f8fafc;color:#172033;border:1px solid #dbe3ef;padding:13px}
+#themeComponents button.active{background:#e0f2fe;border-color:#0284c7;color:#075985}
+.theme-preview-wrap{grid-column:1/-1;background:#e9eef6!important;border:1px solid #d6deea!important;border-radius:20px!important;padding:18px!important}
+.theme-preview-wrap>h3{font-size:17px;color:#172033}
+.visual-editor-tools{background:#172033;border-radius:14px;padding:12px}
+.visual-editor-tools .hint{font-size:13px;line-height:1.4}
+#visualSelection{background:#e0f2fe;border:1px solid #bae6fd;border-radius:10px;padding:10px;color:#075985}
+#themePreviewSection .phone-frame{width:min(430px,100%);margin:14px auto;padding:10px;border-radius:42px;background:#111827;border:3px solid #475569;box-shadow:0 22px 60px #0f172a35}
+#themePreviewSection .phone-screen{height:760px;min-height:620px;max-height:78vh;border-radius:32px;padding:18px 14px;overflow:hidden;background:#050505}
+#themePreviewContent>div:first-child button{border-radius:12px!important;padding:10px 3px!important;font-size:12px;font-weight:700}
+#previewPageBody [data-visual-key]{transition:outline-color .12s ease,box-shadow .12s ease}
+#previewPageBody [data-visual-key].visual-selected{outline:2px solid #38bdf8!important;box-shadow:0 0 0 4px #38bdf833;z-index:9}
+#visualInspector{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px;padding:12px;background:#fff;border:1px solid #dbe3ef;border-radius:14px}
+#visualInspector label{font-size:11px;color:#64748b;font-weight:700;margin:0}
+#visualInspector input{width:100%;margin:5px 0 0;padding:9px}
+#visualInspector button{grid-column:1/-1;margin:0}
+@media(max-width:700px){
+ body{padding:8px}
+ .tab-nav{position:static;top:auto;z-index:auto;display:flex;flex-wrap:nowrap;gap:7px;margin:8px -8px 12px;padding:8px;overflow-x:auto;background:#eef2f7}
+ .tab-btn{flex:0 0 auto;font-size:13px;padding:11px 13px}
+ .theme-grid{display:flex;flex-direction:column;gap:12px}
+ #themeDesignPanel,#themeStylePanel{width:100%;padding:14px}
+ .theme-preview-wrap{order:-1;width:100%;padding:12px!important}
+ #themePreviewSection .phone-frame{width:min(100%,410px);padding:8px;border-radius:34px}
+ #themePreviewSection .phone-screen{height:min(740px,76vh);min-height:560px;max-height:none;border-radius:27px;padding:14px 11px}
+ #visualInspector{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .visual-editor-tools{position:static}
+ #tab-theme>section:first-child{padding:16px}
+}
 </style>
 </head>
 <body>
@@ -2040,7 +2083,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 <label>Độ đổ bóng thẻ <span id="themeShadowRadiusValue">0 px</span><input id="themeCardShadowRadius" type="range" min="0" max="30" step="1" value="0" oninput="document.getElementById('themeShadowRadiusValue').textContent=this.value+' px';previewTheme()"></label>
 <label>Màu đổ bóng<input id="themeCardShadowColor" type="color" value="#000000" oninput="previewTheme()"></label>
 <label>Đệm bên trong thẻ <span id="themeCardPaddingValue">16 px</span><input id="themeCardPadding" type="range" min="4" max="32" step="1" value="16" oninput="document.getElementById('themeCardPaddingValue').textContent=this.value+' px';previewTheme()"></label>
-<label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label><label>Tên tiêu đề màn hình Patch<input id="themePatchTitle" oninput="previewTheme()"></label><h3>Ghi chú hướng dẫn dưới danh mục Patch</h3><label>Dòng nhỏ dưới AIM<textarea id="themePatchAimNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn cài đặt và sử dụng AIM"></textarea></label><label>Dòng nhỏ dưới MOD<textarea id="themePatchModNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Ghi chú các bản MOD và cách bật"></textarea></label><label>Dòng nhỏ dưới ĐỊNH VỊ<textarea id="themePatchLocationNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn sử dụng tính năng định vị"></textarea></label><h3>Đổi tên Patch hiển thị</h3><p class="small">Tên mới chỉ áp dụng trong App, không đổi file gốc.</p><div id="themePatchNames" class="small">Đang tải...</div></section><section class="theme-preview-wrap" id="themePreviewSection"><h3>Xem trước iPhone · Chạm để chọn và kéo thành phần</h3><div class="visual-editor-tools"><span class="hint">Chạm vào thẻ/nút trong màn hình iPhone để chọn, sau đó kéo để đổi vị trí.</span><button type="button" class="secondary" onclick="resetVisualSelection()">Đặt lại vị trí</button></div><div id="visualSelection">Chưa chọn thành phần</div><div class="phone-frame"><div id="themePreview" class="phone-screen" style="position:relative"><video id="themePreviewVideo" class="hidden" muted autoplay loop playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none"></video><div id="themePreviewContent" style="position:relative;z-index:1;height:100%;display:flex;flex-direction:column"><div style="display:flex;gap:4px;margin-bottom:12px"><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(0)">Trang chủ</button><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(1)">Tính năng</button><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(2)">Cài đặt</button></div><div id="previewPageBody" style="flex:1;overflow:hidden;text-align:left"></div><footer id="previewTabs" style="padding:10px 2px;text-align:center">Trang chủ　 Tính năng　 Cài đặt</footer></div></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span><h3>Lịch sử cấu hình · tối đa 30 phiên bản</h3><p class="small">Rollback sẽ tạo phiên bản mới từ cấu hình cũ, không xóa lịch sử.</p><button class="secondary" onclick="loadThemeHistory()">Làm mới lịch sử</button><div id="themeHistory" class="small">Chưa tải lịch sử.</div></section></div>
+<label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label><label>Tên tiêu đề màn hình Patch<input id="themePatchTitle" oninput="previewTheme()"></label><h3>Ghi chú hướng dẫn dưới danh mục Patch</h3><label>Dòng nhỏ dưới AIM<textarea id="themePatchAimNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn cài đặt và sử dụng AIM"></textarea></label><label>Dòng nhỏ dưới MOD<textarea id="themePatchModNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Ghi chú các bản MOD và cách bật"></textarea></label><label>Dòng nhỏ dưới ĐỊNH VỊ<textarea id="themePatchLocationNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn sử dụng tính năng định vị"></textarea></label><h3>Đổi tên Patch hiển thị</h3><p class="small">Tên mới chỉ áp dụng trong App, không đổi file gốc.</p><div id="themePatchNames" class="small">Đang tải...</div></section><section class="theme-preview-wrap" id="themePreviewSection"><h3>Xem trước iPhone · Chạm để chọn và kéo thành phần</h3><div class="visual-editor-tools"><span class="hint">Chạm vào thẻ/nút trong màn hình iPhone để chọn, sau đó kéo để đổi vị trí.</span><button type="button" class="secondary" onclick="resetVisualSelection()">Đặt lại vị trí</button></div><div id="visualSelection">Chưa chọn thành phần</div><div id="visualInspector"><label>X<input type="number" data-visual-field="x" value="0"></label><label>Y<input type="number" data-visual-field="y" value="0"></label><label>Tỷ lệ %<input type="number" data-visual-field="scale" min="50" max="150" value="100"></label><label>Rộng<input type="number" data-visual-field="width" min="0" value="0"></label><button type="button" class="secondary" onclick="applyVisualInspector()">Áp dụng thuộc tính</button></div><div class="phone-frame"><div id="themePreview" class="phone-screen" style="position:relative"><video id="themePreviewVideo" class="hidden" muted autoplay loop playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none"></video><div id="themePreviewContent" style="position:relative;z-index:1;height:100%;display:flex;flex-direction:column"><div style="display:flex;gap:4px;margin-bottom:12px"><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(0)">Trang chủ</button><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(1)">Tính năng</button><button type="button" class="secondary" style="flex:1;padding:7px 2px" onclick="setThemePreviewPage(2)">Cài đặt</button></div><div id="previewPageBody" style="flex:1;overflow:hidden;text-align:left"></div><footer id="previewTabs" style="padding:10px 2px;text-align:center">Trang chủ　 Tính năng　 Cài đặt</footer></div></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span><h3>Lịch sử cấu hình · tối đa 30 phiên bản</h3><p class="small">Rollback sẽ tạo phiên bản mới từ cấu hình cũ, không xóa lịch sử.</p><button class="secondary" onclick="loadThemeHistory()">Làm mới lịch sử</button><div id="themeHistory" class="small">Chưa tải lịch sử.</div></section></div>
 <div id="tab-loadui" class="tab-panel">
 <section>
   <div class="row spread"><h2>Quản lý giao diện Load</h2><button class="secondary" onclick="loadLicenseUIConfig()">Tải cấu hình</button></div>
@@ -2870,6 +2913,9 @@ function selectVisualElement(el){
  el.classList.add('visual-selected');
  const names={'home.header':'Tiêu đề trang chủ','home.status':'Trạng thái thiết bị','home.launch':'Mở game','home.clean':'Dọn dẹp','home.footer':'Chân trang','home.announcement':'Thông báo','features.header':'Tiêu đề chức năng','features.gameCard':'Thẻ game','features.aim':'Danh mục AIM','features.mod':'Danh mục MOD','features.location':'Danh mục Định vị','features.patchList':'Danh sách Patch','settings.header':'Tiêu đề cài đặt','settings.audio':'Âm thanh','settings.customize':'Tùy chỉnh giao diện','settings.security':'Hệ thống & bảo mật','settings.device':'Thiết bị'};
  document.getElementById('visualSelection').textContent='Đang chọn: '+(names[visualSelectedKey]||visualSelectedKey)+' · Kéo để di chuyển';
+ const inspector=document.getElementById('visualInspector');
+ if(inspector){for(const field of ['x','y','scale','width']){const input=inspector.querySelector('[data-visual-field="'+field+'"]'),source=visualLayoutInput(visualSelectedKey,field);if(input)input.value=source?source.value:(field==='scale'?100:0);}}
+
 }
 function startVisualDrag(event){
  if(event.button!==undefined&&event.button!==0)return;
@@ -2891,6 +2937,16 @@ function moveVisualDrag(event){
 }
 function endVisualDrag(){visualDragState=null;}
 document.addEventListener('pointermove',moveVisualDrag,{passive:true});
+function applyVisualInspector(){
+ if(!visualSelectedKey)return;
+ const el=visualSelectedElement;
+ for(const field of ['x','y','scale','width']){
+  const input=document.querySelector('#visualInspector [data-visual-field="'+field+'"]');
+  const source=visualLayoutInput(visualSelectedKey,field);
+  if(source&&input){source.value=input.value;source.dispatchEvent(new Event('input',{bubbles:true}));}
+ }
+ if(el){const x=Number(visualLayoutInput(visualSelectedKey,'x')?.value||0),y=Number(visualLayoutInput(visualSelectedKey,'y')?.value||0),scale=Number(visualLayoutInput(visualSelectedKey,'scale')?.value||100);el.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.5,Math.min(1.5,scale/100))+')';}
+}
 function resetVisualSelection(){
  if(!visualSelectedKey)return;
  for(const field of ['x','y']){const input=visualLayoutInput(visualSelectedKey,field);if(input){input.value=0;input.dispatchEvent(new Event('input',{bubbles:true}));}}
