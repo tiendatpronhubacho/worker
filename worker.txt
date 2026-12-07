@@ -2132,7 +2132,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <button type="button" class="secondary" onclick="studioAddElement('spacer')">＋ Khoảng trống</button>
  </div>
  <div class="studio-columns">
-  <div><b>Màn hình & lớp</b><div id="studioLayers"></div></div>
+  <div><b>Màn hình & lớp</b><div id="studioLayers"></div><div class="studio-screen-actions"><button type="button" class="secondary" onclick="studioRenameScreen()">Đổi tên màn hình</button><button type="button" class="danger" onclick="studioDeleteScreen()">Xóa màn hình</button></div><p class="small">Chọn màn hình ở danh sách để chỉnh sửa. Màn hình mới sẽ xuất hiện thành tab riêng trong app.</p></div>
   <div><b>Thuộc tính thành phần</b><div id="studioInspector"><p class="small">Chọn thành phần vừa thêm để chỉnh sửa.</p></div></div>
  </div>
  <p class="small">Bản thiết kế này được lưu cùng cấu hình giao diện. Để các màn hình/thành phần mới xuất hiện trong IPA, cần tích hợp bộ đọc thiết kế tương ứng vào SwiftUI app.</p>
@@ -2923,32 +2923,60 @@ function previewTheme(){
 let studioDocument={screens:[{id:'home',name:'Trang chủ',elements:[]},{id:'features',name:'Tính năng',elements:[]},{id:'settings',name:'Cài đặt',elements:[]}]};
 let studioSelectedId=null;
 function studioCurrentScreen(){return studioDocument.screens[Math.max(0,themePreviewPage)]||studioDocument.screens[0];}
+function studioRenameScreen(){
+ const screen=studioCurrentScreen();if(!screen)return;
+ const name=prompt('Tên màn hình mới:',screen.name);if(name===null)return;
+ const clean=name.trim().slice(0,40);if(!clean){alert('Tên màn hình không được để trống.');return;}
+ screen.name=clean;previewTheme();studioRenderLayers();
+}
+function studioDeleteScreen(){
+ if(studioDocument.screens.length<=1){alert('Phải giữ lại ít nhất một màn hình.');return;}
+ const screen=studioCurrentScreen();if(!screen)return;
+ if(['home','features','settings'].includes(screen.id)){alert('Không thể xóa 3 màn hình chính của ứng dụng.');return;}
+ if(!confirm('Xóa màn hình "'+screen.name+'" và toàn bộ thành phần bên trong?'))return;
+ studioDocument.screens=studioDocument.screens.filter(x=>x.id!==screen.id);
+ themePreviewPage=Math.max(0,Math.min(themePreviewPage,studioDocument.screens.length-1));
+ studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();
+}
+function studioMoveElement(id,direction){
+ const screen=studioCurrentScreen();if(!screen)return;
+ const from=screen.elements.findIndex(x=>x.id===id),to=from+direction;
+ if(from<0||to<0||to>=screen.elements.length)return;
+ const [item]=screen.elements.splice(from,1);screen.elements.splice(to,0,item);
+ previewTheme();studioRenderLayers();studioRenderInspector();
+}
 function studioAddScreen(){
  const id='screen_'+Date.now();
  studioDocument.screens.push({id,name:'Màn hình '+(studioDocument.screens.length+1),elements:[]});
- themePreviewPage=studioDocument.screens.length-1;themeFeatureScreen=0;previewTheme();studioRenderLayers();
+ themePreviewPage=studioDocument.screens.length-1;themeFeatureScreen=0;studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();
 }
 function studioAddElement(type){
  const screen=studioCurrentScreen();if(!screen)return;
- const defaults={text:{text:'Văn bản mới',fontSize:16,color:'#ffffff',background:'transparent'},button:{text:'Nút mới',fontSize:14,color:'#ffffff',background:'#2563eb'},card:{text:'Thẻ nội dung',fontSize:15,color:'#ffffff',background:'#1f2937'},image:{text:'',url:'https://',fontSize:14,color:'#ffffff',background:'#111827'},spacer:{text:'Khoảng trống',fontSize:12,color:'#ffffff',background:'transparent'}};
- const el={id:'el_'+Date.now(),type,...defaults[type],radius:12,padding:12};
+ const defaults={text:{text:'Văn bản mới',fontSize:16,color:'#ffffff',background:'transparent'},button:{text:'Nút mới',fontSize:14,color:'#ffffff',background:'#2563eb',action:'home'},card:{text:'Thẻ nội dung',fontSize:15,color:'#ffffff',background:'#1f2937'},image:{text:'',url:'',fontSize:14,color:'#ffffff',background:'#111827'},spacer:{text:'Khoảng trống',fontSize:12,color:'#ffffff',background:'transparent'}};
+ const el={id:'el_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),type,...defaults[type],radius:12,padding:12,alignment:'leading',width:0,height:0,opacity:1};
  screen.elements.push(el);studioSelectedId=el.id;previewTheme();studioRenderLayers();studioRenderInspector();
 }
 function studioRenderLayers(){
  const root=document.getElementById('studioLayers');if(!root)return;root.replaceChildren();
  studioDocument.screens.forEach((screen,index)=>{
-  const sb=document.createElement('button');sb.textContent='▣ '+screen.name+(index===themePreviewPage?' · ĐANG XEM':'');sb.className=index===themePreviewPage?'active':'';sb.onclick=()=>{themePreviewPage=index;previewTheme();studioRenderLayers();};root.append(sb);
-  if(index===themePreviewPage)screen.elements.forEach(el=>{
-   const b=document.createElement('button');b.textContent=(el.type==='text'?'T':el.type==='button'?'▭':el.type==='image'?'▧':el.type==='spacer'?'↕':'▢')+' '+(el.text||el.type);b.className=el.id===studioSelectedId?'active':'';b.onclick=()=>{studioSelectedId=el.id;studioRenderLayers();studioRenderInspector();studioMarkCanvasSelection();};root.append(b);
+  const sb=document.createElement('button');sb.textContent='▣ '+screen.name+(index===themePreviewPage?' · ĐANG XEM':'');sb.className=index===themePreviewPage?'active':'';sb.onclick=()=>{themePreviewPage=index;studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();};root.append(sb);
+  if(index===themePreviewPage)screen.elements.forEach((el,layerIndex)=>{
+   const wrap=document.createElement('div');wrap.className='studio-layer-row';
+   const b=document.createElement('button');b.textContent=(el.type==='text'?'T':el.type==='button'?'▭':el.type==='image'?'▧':el.type==='spacer'?'↕':'▢')+' '+(el.text||el.type);b.className=el.id===studioSelectedId?'active':'';b.onclick=()=>{studioSelectedId=el.id;studioRenderLayers();studioRenderInspector();studioMarkCanvasSelection();};
+   const up=document.createElement('button');up.type='button';up.className='secondary';up.textContent='↑';up.disabled=layerIndex===0;up.onclick=()=>studioMoveElement(el.id,-1);
+   const down=document.createElement('button');down.type='button';down.className='secondary';down.textContent='↓';down.disabled=layerIndex===screen.elements.length-1;down.onclick=()=>studioMoveElement(el.id,1);
+   wrap.append(b,up,down);root.append(wrap);
   });
  });
 }
 function studioRenderInspector(){
  const root=document.getElementById('studioInspector');if(!root)return;
  const screen=studioCurrentScreen(),el=screen?.elements.find(x=>x.id===studioSelectedId);root.replaceChildren();
- if(!el){root.innerHTML='<p class="small">Chọn một thành phần ở danh sách lớp.</p>';return;}
- const fields=[['text','Nội dung','text'],['url','URL ảnh (nếu là ảnh)','url'],['fontSize','Cỡ chữ','number'],['padding','Khoảng đệm','number'],['radius','Bo góc','number'],['color','Màu chữ','color'],['background','Màu nền','color']];
- fields.forEach(([key,label,type])=>{if(key==='url'&&el.type!=='image')return;const l=document.createElement('label');l.textContent=label;const input=document.createElement('input');input.type=type;input.value=el[key]??(type==='color'?'#ffffff':'');input.oninput=()=>{el[key]=type==='number'?Number(input.value):input.value;studioRenderCanvas();};l.append(input);root.append(l);});
+ if(!el){root.textContent='Chọn một thành phần trên màn hình iPhone hoặc trong danh sách lớp.';return;}
+ const fields=[['text','Nội dung','text'],['url','URL ảnh HTTPS','url'],['fontSize','Cỡ chữ','number'],['padding','Khoảng đệm','number'],['radius','Bo góc','number'],['width','Chiều rộng (0 = tự động)','number'],['height','Chiều cao (0 = tự động)','number'],['opacity','Độ mờ (0–1)','number'],['color','Màu chữ','color'],['background','Màu nền','text']];
+ fields.forEach(([key,label,type])=>{if(key==='url'&&el.type!=='image')return;const l=document.createElement('label');l.textContent=label;const input=document.createElement('input');input.type=type;input.value=el[key]??(type==='color'?'#ffffff':'');if(type==='number'){input.step='0.05';input.min=key==='opacity'?0:0;if(key==='opacity')input.max=1;}input.oninput=()=>{el[key]=type==='number'?Number(input.value):input.value;studioRenderCanvas();};l.append(input);root.append(l);});
+ const alignLabel=document.createElement('label');alignLabel.textContent='Căn nội dung';const align=document.createElement('select');[['leading','Trái'],['center','Giữa'],['trailing','Phải']].forEach(([v,n])=>{const o=document.createElement('option');o.value=v;o.textContent=n;align.append(o);});align.value=el.alignment||'leading';align.onchange=()=>{el.alignment=align.value;studioRenderCanvas();};alignLabel.append(align);root.append(alignLabel);
+ if(el.type==='button'){const l=document.createElement('label');l.textContent='Hành động khi nhấn';const input=document.createElement('input');input.type='text';input.placeholder='home / features / settings / info / screen:id / url:https://...';input.value=el.action||'home';input.oninput=()=>{el.action=input.value;};l.append(input);root.append(l);}
  const del=document.createElement('button');del.className='danger';del.textContent='Xóa thành phần';del.onclick=()=>{const i=screen.elements.findIndex(x=>x.id===el.id);if(i>=0)screen.elements.splice(i,1);studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();};root.append(del);
 }
 function studioRenderCanvas(){
@@ -2956,8 +2984,9 @@ function studioRenderCanvas(){
  body.querySelectorAll('[data-studio-id]').forEach(node=>{const el=studioCurrentScreen()?.elements.find(x=>x.id===node.dataset.studioId);if(el)studioStyleNode(node,el);});
 }
 function studioStyleNode(node,el){
- node.style.cssText='display:block;box-sizing:border-box;margin:8px 0;padding:'+Number(el.padding||0)+'px;border-radius:'+Number(el.radius||0)+'px;color:'+el.color+';background:'+el.background+';font-size:'+Number(el.fontSize||14)+'px;min-height:'+(el.type==='spacer'?'32px':'0');
- if(el.type==='image'&&el.url&&el.url.startsWith('https://')){node.replaceChildren();const img=document.createElement('img');img.src=el.url;img.alt='Ảnh';img.style.cssText='width:100%;max-height:160px;object-fit:cover;border-radius:8px';node.append(img);}
+ const align=el.alignment==='center'?'center':el.alignment==='trailing'?'right':'left';
+ node.style.cssText='display:block;box-sizing:border-box;margin:8px 0;padding:'+Math.max(0,Number(el.padding)||0)+'px;border-radius:'+Math.max(0,Number(el.radius)||0)+'px;color:'+el.color+';background:'+el.background+';font-size:'+Math.max(8,Math.min(48,Number(el.fontSize)||14))+'px;min-height:'+(el.type==='spacer'?Math.max(24,Number(el.height)||32)+'px':'0')+';width:'+(Number(el.width)>0?Math.min(600,Number(el.width))+'px':'100%')+';height:'+(Number(el.height)>0?Math.min(800,Number(el.height))+'px':'auto')+';opacity:'+Math.max(0,Math.min(1,Number(el.opacity??1)))+';text-align:'+align;
+ if(el.type==='image'&&el.url&&el.url.startsWith('https://')){node.replaceChildren();const img=document.createElement('img');img.src=el.url;img.alt='Ảnh';img.style.cssText='width:100%;height:100%;max-height:180px;object-fit:cover;border-radius:8px';node.append(img);}
  else node.textContent=el.type==='spacer'?' ':el.text||'';
  node.classList.toggle('studio-active',el.id===studioSelectedId);
 }
