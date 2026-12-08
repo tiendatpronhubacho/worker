@@ -190,8 +190,7 @@ test("D1 backup workflow encrypts the SQL export before artifact upload", () => 
   assert.ok(workflow.includes("D1_BACKUP_ENCRYPTION_KEY"));
   assert.ok(workflow.includes("aes-256-gcm"));
   assert.ok(workflow.includes("ipa-device-db-backup.sql.enc"));
-  assert.ok(!workflow.includes("path: ipa-device-db-backup.sql
-"));
+  assert.ok(!workflow.includes("path: ipa-device-db-backup.sql"));
 });
 
 
