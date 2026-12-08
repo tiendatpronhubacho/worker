@@ -98,3 +98,12 @@ test("Replacement download rolls back tickets when reading or hashing the asset 
   assert.match(download, /rollbackDownloadTicket\(env, peek\.id\)/);
   assert.match(download, /actualHash !== file\.sha256/);
 });
+
+test("License metadata encryption supports dedicated v2 key and safe legacy migration", () => {
+  assert.match(source, /const CIPHER_V2 = ["']v2:/);
+  assert.match(source, /env\.LICENSE_ENCRYPTION_KEY/);
+  assert.match(source, /crypto\.getRandomValues\(new Uint8Array\(12\)\)/);
+  assert.match(source, /name: ["']AES-GCM["']/);
+  assert.match(source, /async function adminReencryptAll/);
+  assert.match(source, /license_encryption_key_not_configured/);
+});
