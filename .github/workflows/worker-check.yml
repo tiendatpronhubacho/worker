@@ -38,3 +38,5 @@ jobs:
         run: node --check --input-type=module < worker.txt
       - name: Run Worker security and API contract tests
         run: node --test Tests/worker-contract.test.mjs
+      - name: Run live cryptographic authorization tests
+        run: node --test Tests/worker-security.test.mjs
