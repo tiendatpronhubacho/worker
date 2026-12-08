@@ -1081,7 +1081,7 @@ async function signPayload(env, payload) {
   const key = await patchManifestSigningKeyPromise;
   const signedPayload = encoder.encode(JSON.stringify(payload));
   const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", key, signedPayload));
-  return json({ ok: true, signedPayload: b64url(signedPayload), signature: b64url(signature) });
+  return json({ ...payload, signedPayload: b64url(signedPayload), signature: b64url(signature) });
 }
 
 async function signPatchManifest(env, payload) {

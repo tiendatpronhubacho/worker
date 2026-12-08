@@ -216,3 +216,10 @@ test("License registration and verification return signed, device/build-bound re
     assert.ok(handler.includes("issuedAt: now()"));
   }
 });
+
+
+test("Signed License response preserves legacy top-level fields during rollout", () => {
+  const signer = section("async function signPayload", "async function signPatchManifest");
+  assert.ok(signer.includes("return json({ ...payload, signedPayload:"));
+  assert.ok(signer.includes("signature: b64url(signature)"));
+});
