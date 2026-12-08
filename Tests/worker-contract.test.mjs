@@ -59,6 +59,19 @@ test("Challenge signatures bind the action, device, license, build and resource 
   assert.match(verify, /consumed\.meta\?\.changes.*!== 1/);
 });
 
+test("Patch manifest is Ed25519-signed and contains only active IPA-assigned metadata", () => {
+  const signer = section("async function signPatchManifest", "async function listPatches");
+  assert.match(signer, /crypto\.subtle\.importKey\([\s\S]*Ed25519[\s\S]*pkcs8/);
+  assert.match(signer, /crypto\.subtle\.sign\(["']Ed25519["']/);
+  assert.match(signer, /signedPayload/);
+  assert.match(signer, /signature/);
+
+  const listing = section("async function listPatches", "async function authorizeDownload");
+  assert.match(listing, /WHERE active=1 AND target=\? AND channel=\?/);
+  assert.match(listing, /official_ipa_id IS NULL/);
+  assert.match(listing, /signPatchManifest\(env,\s*\{\s*ok:\s*true,\s*patches:\s*results\s*\}\)/);
+});
+
 test("Patch download authorization checks IPA assignment before consuming its challenge", () => {
   const authorize = section("async function authorizeDownload", "async function downloadPatch");
   assert.ok(authorize.indexOf("officialBuildForHash") < authorize.indexOf("consumeAndVerifyChallenge"));
