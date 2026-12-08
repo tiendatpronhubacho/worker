@@ -6,7 +6,6 @@ import { generateKeyPairSync, sign as nodeSign, webcrypto } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-globalThis.crypto = webcrypto;
 
 const source = readFileSync(new URL("../worker.txt", import.meta.url), "utf8");
 const temp = mkdtempSync(join(tmpdir(), "ipaproxy-worker-test-"));
