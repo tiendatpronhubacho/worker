@@ -61,7 +61,7 @@ test("Challenge signatures bind the action, device, license, build and resource 
 
 test("Patch manifest is Ed25519-signed and contains only active IPA-assigned metadata", () => {
   const signer = section("async function signPatchManifest", "async function listPatches");
-  assert.match(signer, /crypto\.subtle\.importKey\([\s\S]*Ed25519[\s\S]*pkcs8/);
+  assert.match(signer, /crypto\.subtle\.importKey\([\s\S]*pkcs8[\s\S]*Ed25519/);
   assert.match(signer, /crypto\.subtle\.sign\(["']Ed25519["']/);
   assert.match(signer, /signedPayload/);
   assert.match(signer, /signature/);
