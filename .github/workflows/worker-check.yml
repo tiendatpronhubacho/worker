@@ -25,5 +25,7 @@ jobs:
           node-version: "22"
       - name: Check deployed Worker JavaScript syntax
         run: node --check --input-type=module < worker.js
-      - name: Check legacy Worker text syntax
+      - name: Check source-of-truth Worker text syntax
         run: node --check --input-type=module < worker.txt
+      - name: Run live cryptographic authorization tests
+        run: node --test Tests/worker-security.test.mjs
