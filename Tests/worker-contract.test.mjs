@@ -107,3 +107,21 @@ test("License metadata encryption supports dedicated v2 key and safe legacy migr
   assert.match(source, /async function adminReencryptAll/);
   assert.match(source, /license_encryption_key_not_configured/);
 });
+
+test("Admin Control Center keeps its License, device, Patch, Replacement and server controls", () => {
+  for (const route of [
+    "/admin/api/licenses",
+    "/admin/api/licenses/reencrypt",
+    "/admin/api/devices",
+    "/admin/api/official-ipa",
+    "/admin/api/official-ipa/disable",
+    "/admin/api/official-ipa/upload",
+    "/admin/api/patches",
+    "/admin/api/patches/upload",
+    "/admin/api/replacement-files",
+    "/admin/api/replacement-files/upload",
+    "/admin/api/server-mode"
+  ]) {
+    assert.ok(source.includes(route), `missing Admin control: ${route}`);
+  }
+});
