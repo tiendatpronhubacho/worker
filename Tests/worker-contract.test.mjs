@@ -41,3 +41,60 @@ test("Worker retains bounded upload limits and server mode controls", () => {
   assert.match(source, /maintenance/);
   assert.match(source, /locked/);
 });
+
+function section(start, end) {
+  const from = source.indexOf(start);
+  assert.notEqual(from, -1, `missing source section: ${start}`);
+  const to = end ? source.indexOf(end, from + start.length) : -1;
+  assert.ok(!end || to > from, `missing end marker: ${end}`);
+  return source.slice(from, to > from ? to : undefined);
+}
+
+test("Challenge signatures bind the action, device, license, build and resource ID", () => {
+  const verify = section("async function consumeAndVerifyChallenge", "// ---------- Device register / verify ----------");
+  assert.match(verify, /\$\{b\.challenge\}\\n\$\{action\}\\n\$\{b\.deviceId\}\\n\$\{b\.licenseKey\}\\n\$\{b\.buildHash\}/);
+  assert.match(verify, /patchAction.*patchId/s);
+  assert.match(verify, /replacementAction.*replacementFileId/s);
+  assert.match(verify, /UPDATE license_challenges SET consumed_at=\? WHERE id=\? AND consumed_at IS NULL AND expires_at>=\?/);
+  assert.match(verify, /consumed\.meta\?\.changes.*!== 1/);
+});
+
+test("Patch download authorization checks IPA assignment before consuming its challenge", () => {
+  const authorize = section("async function authorizeDownload", "async function downloadPatch");
+  assert.ok(authorize.indexOf("officialBuildForHash") < authorize.indexOf("consumeAndVerifyChallenge"));
+  assert.ok(authorize.indexOf("patch_ipa_targets") < authorize.indexOf("consumeAndVerifyChallenge"));
+  assert.match(authorize, /mintDownloadTicket/);
+});
+
+test("Patch download rolls back a claimed ticket on upstream body-read or hash failures", () => {
+  const download = section("async function downloadPatch", "// ---------- Admin: patch manager ----------");
+  assert.match(download, /consumeDownloadTicketAtomic/);
+  assert.match(download, /await gh\.arrayBuffer\(\)/);
+  assert.match(download, /patch-download-body-read-failed/);
+  assert.match(download, /patch-download-hash-failed/);
+  assert.ok((download.match(/rollbackDownloadTicket\(env, peek\.id\)/g) || []).length >= 4);
+  assert.match(download, /actualHash !== patch\.sha256/);
+});
+
+test("Replacement authorization binds the active file to one approved IPA", () => {
+  const authorizeDownload = section("async function authorizeReplacementDownload", "async function authorizeReplacementApply");
+  const authorizeApply = section("async function authorizeReplacementApply", "async function downloadReplacementFile");
+  for (const handler of [authorizeDownload, authorizeApply]) {
+    assert.match(handler, /officialBuildForHash/);
+    assert.match(handler, /officialIPAModeError/);
+    assert.match(handler, /official_ipa_id = \?/);
+    assert.match(handler, /replacementFileId/);
+    assert.match(handler, /consumeAndVerifyChallenge/);
+  }
+  assert.equal((authorizeDownload.match(/officialBuildForHash/g) || []).length, 1);
+  assert.equal((authorizeApply.match(/officialBuildForHash/g) || []).length, 1);
+});
+
+test("Replacement download rolls back tickets when reading or hashing the asset fails", () => {
+  const download = section("async function downloadReplacementFile", "async function adminGetOfficialIPA");
+  assert.match(download, /consumeDownloadTicketAtomic/);
+  assert.match(download, /await gh\.arrayBuffer\(\)/);
+  assert.match(download, /replacement-download-read-or-hash-failed/);
+  assert.match(download, /rollbackDownloadTicket\(env, peek\.id\)/);
+  assert.match(download, /actualHash !== file\.sha256/);
+});
