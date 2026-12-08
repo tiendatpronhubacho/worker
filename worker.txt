@@ -927,7 +927,7 @@ async function registerDevice(req, env) {
     ).bind(t, String(b.appVersion || "").slice(0, 40), b.publicKey, b.deviceId, license.id).run();
   }
 
-  return json({ ok: true, status: "active", expiresAt: license.expires_at, label: license.label, deviceId: b.deviceId });
+  return signLicenseResponse(env, { ok: true, status: "active", expiresAt: license.expires_at, label: license.label, deviceId: b.deviceId, buildHash: String(b.buildHash || "").toLowerCase(), issuedAt: now() });
 }
 
 async function verifyDevice(req, env) {
@@ -953,7 +953,7 @@ async function verifyDevice(req, env) {
 
   await env.DB.prepare("UPDATE devices SET last_seen=?,app_version=? WHERE id=?")
     .bind(now(), String(b.appVersion || "").slice(0, 40), b.deviceId).run();
-  return json({ ok: true, status: "active", expiresAt: row.expires_at, label: row.label });
+  return signLicenseResponse(env, { ok: true, status: "active", expiresAt: row.expires_at, label: row.label, deviceId: b.deviceId, buildHash: String(b.buildHash || "").toLowerCase(), issuedAt: now() });
 }
 
 // ---------- GitHub Release Store ----------
@@ -1062,9 +1062,9 @@ async function rollbackDownloadTicket(env, ticketId) {
 
 let patchManifestSigningKeyPromise;
 
-async function signPatchManifest(env, payload) {
+async function signPayload(env, payload) {
   if (typeof env.PATCH_MANIFEST_PRIVATE_KEY !== "string" || !env.PATCH_MANIFEST_PRIVATE_KEY) {
-    throw new Error("patch_manifest_signing_key_missing");
+    throw new Error("response_signing_key_missing");
   }
   if (!patchManifestSigningKeyPromise) {
     patchManifestSigningKeyPromise = crypto.subtle.importKey(
@@ -1081,11 +1081,15 @@ async function signPatchManifest(env, payload) {
   const key = await patchManifestSigningKeyPromise;
   const signedPayload = encoder.encode(JSON.stringify(payload));
   const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", key, signedPayload));
-  return json({
-    ok: true,
-    signedPayload: b64url(signedPayload),
-    signature: b64url(signature)
-  });
+  return json({ ok: true, signedPayload: b64url(signedPayload), signature: b64url(signature) });
+}
+
+async function signPatchManifest(env, payload) {
+  return signPayload(env, payload);
+}
+
+async function signLicenseResponse(env, payload) {
+  return signPayload(env, payload);
 }
 
 async function listPatches(req, env) {

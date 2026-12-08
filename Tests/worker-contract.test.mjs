@@ -198,3 +198,20 @@ test("Cloudflare Cron Trigger is configured for scheduled cleanup", () => {
   const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
   assert.ok(config.triggers?.crons?.includes("17 * * * *"));
 });
+
+
+test("License registration and verification return signed, device/build-bound responses", () => {
+  const signer = section("async function signPayload", "async function signPatchManifest");
+  assert.ok(signer.includes("crypto.subtle.importKey"));
+  assert.ok(signer.includes("crypto.subtle.sign"));
+  assert.ok(signer.includes("signedPayload"));
+  assert.ok(signer.includes("signature"));
+  const register = section("async function registerDevice", "async function verifyDevice");
+  const verify = section("async function verifyDevice", "// ---------- GitHub Release Store ----------");
+  for (const handler of [register, verify]) {
+    assert.ok(handler.includes("signLicenseResponse(env"));
+    assert.ok(handler.includes("deviceId: b.deviceId"));
+    assert.ok(handler.includes("buildHash: String(b.buildHash"));
+    assert.ok(handler.includes("issuedAt: now()"));
+  }
+});
