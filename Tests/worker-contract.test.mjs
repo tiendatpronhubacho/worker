@@ -70,7 +70,7 @@ test("Patch manifest is Ed25519-signed and contains only active IPA-assigned met
   const listing = section("async function listPatches", "async function authorizeDownload");
   assert.match(listing, /WHERE active=1 AND target=\? AND channel=\?/);
   assert.match(listing, /official_ipa_id IS NULL/);
-  assert.match(listing, /signPatchManifest\(env,\s*\{\s*ok:\s*true,\s*patches:\s*results\s*\}\)/);
+  assert.match(listing, /signPatchManifest\(env,\s*\{\s*ok:\s*true,\s*patches:\s*manifestPatches\s*\}\)/);
 });
 
 test("Patch download authorization checks IPA assignment before consuming its challenge", () => {
