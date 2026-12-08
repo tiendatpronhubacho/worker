@@ -850,13 +850,16 @@ async function registerDevice(req, env) {
 
   const t = now();
   if (!existing) {
-    const count = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM devices WHERE license_id=? AND status='active'"
-    ).bind(license.id).first();
-    if ((count?.n || 0) >= license.max_devices) return json({ ok: false, error: "device_limit_reached" }, 403);
-    await env.DB.prepare(
-      "INSERT INTO devices(id,license_id,status,app_version,first_seen,last_seen,public_key) VALUES(?,?,'active',?,?,?,?)"
-    ).bind(b.deviceId, license.id, String(b.appVersion || "").slice(0, 40), t, t, b.publicKey).run();
+    // Enforce the cap in the INSERT statement itself. A separate COUNT then
+    // INSERT permits two concurrent registrations to both pass the old limit.
+    const inserted = await env.DB.prepare(
+      "INSERT INTO devices(id,license_id,status,app_version,first_seen,last_seen,public_key) " +
+      "SELECT ?,?,'active',?,?,?,? WHERE " +
+      "(SELECT COUNT(*) FROM devices WHERE license_id=? AND status='active') < ?"
+    ).bind(b.deviceId, license.id, String(b.appVersion || "").slice(0, 40), t, t, b.publicKey, license.id, Math.max(1, Number(license.max_devices) || 1)).run();
+    if ((inserted.meta?.changes || 0) !== 1) {
+      return json({ ok: false, error: "device_limit_reached" }, 403);
+    }
   } else {
     await env.DB.prepare(
       "UPDATE devices SET last_seen=?,app_version=?,public_key=COALESCE(public_key,?) WHERE id=? AND license_id=?"
@@ -3287,12 +3290,15 @@ async function handle(req, env) {
     let mediaURL;
     try { mediaURL = new URL(raw); } catch { return json({error:"invalid_media_url"},400); }
     const expectedPath = `/${ghRepo(env)}/releases/download/`;
-    if (mediaURL.protocol !== "https:" || mediaURL.hostname !== "github.com" || !mediaURL.pathname.startsWith(expectedPath)) {
+    if (mediaURL.protocol !== "https:" || mediaURL.hostname !== "github.com" ||
+        mediaURL.username || mediaURL.password || mediaURL.port ||
+        mediaURL.search || mediaURL.hash || !mediaURL.pathname.startsWith(expectedPath)) {
       return json({error:"media_url_not_allowed"},400);
     }
 
-    // Resolve the private GitHub release asset through the authenticated API.
-    // Direct github.com/releases/download URLs do not work for private repos.
+    // This public proxy is exclusively for assets created by the Admin theme
+    // uploader. Never use the Worker GitHub token to proxy arbitrary private
+    // release assets (Patch, Replacement, IPA, or other repository files).
     const assetPath = mediaURL.pathname.slice(expectedPath.length);
     const pathParts = assetPath.split("/");
     if (pathParts.length !== 2 || !pathParts[0] || !pathParts[1]) {
@@ -3304,6 +3310,11 @@ async function handle(req, env) {
       assetName = decodeURIComponent(pathParts[1]);
     } catch {
       return json({error:"invalid_media_asset_path"},400);
+    }
+    if (!/^theme-bg-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tag) ||
+        !/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/.test(assetName) ||
+        !/\.(?:jpe?g|png|webp|mp4|mp3)$/i.test(assetName)) {
+      return json({error:"theme_media_asset_not_allowed"},403);
     }
 
     let releaseResponse;
@@ -3321,7 +3332,14 @@ async function handle(req, env) {
     const release = await releaseResponse.json();
     const asset = (release.assets || []).find(item => item.name === assetName);
     if (!asset) return json({error:"github_media_asset_not_found"},404);
+    if (!Number.isSafeInteger(Number(asset.size)) || Number(asset.size) < 1 || Number(asset.size) > 90 * 1024 * 1024) {
+      return json({error:"theme_media_asset_size_invalid"},403);
+    }
 
+    const mediaType = /\.(?:jpe?g)$/i.test(assetName) ? "image/jpeg"
+      : /\.png$/i.test(assetName) ? "image/png"
+      : /\.webp$/i.test(assetName) ? "image/webp"
+      : /\.mp4$/i.test(assetName) ? "video/mp4" : "audio/mpeg";
     const assetHeaders = new Headers(await ghHeaders(env,"application/octet-stream"));
     const range = req.headers.get("Range");
     if (range) assetHeaders.set("Range",range);
@@ -3345,7 +3363,7 @@ async function handle(req, env) {
       const value = upstream.headers.get(key);
       if (value) responseHeaders.set(key,value);
     }
-    responseHeaders.set("Content-Type","video/mp4");
+    responseHeaders.set("Content-Type",mediaType);
     responseHeaders.set("Content-Disposition","inline");
     responseHeaders.set("Cache-Control","private, max-age=3600");
     responseHeaders.set("Access-Control-Allow-Origin","*");
