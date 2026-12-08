@@ -11,7 +11,7 @@ globalThis.crypto = webcrypto;
 const source = readFileSync(new URL("../worker.txt", import.meta.url), "utf8");
 const temp = mkdtempSync(join(tmpdir(), "ipaproxy-worker-test-"));
 const modulePath = join(temp, "worker-under-test.mjs");
-writeFileSync(modulePath, source + "\nexport { consumeAndVerifyChallenge };\n");
+writeFileSync(modulePath, source + "\nexport { consumeAndVerifyChallenge, body };\n");
 const worker = await import(pathToFileURL(modulePath).href);
 
 function makeKeys() {
@@ -172,11 +172,28 @@ test("concurrent replay has one winner because challenge consumption is conditio
   assert.equal(db.updateAttempts, 2);
 });
 
-test("Worker source retains rate limits, strict CORS, request bounds and legacy shutdown", () => {
+test("JSON API bodies are streamed with a hard one-MiB ceiling", async () => {
+  const small = new Request("https://worker.example/v2/challenge", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "verify" })
+  });
+  assert.deepEqual(await worker.body(small), { action: "verify" });
+
+  const oversized = new Request("https://worker.example/v2/challenge", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ payload: "x".repeat(1024 * 1024 + 32) })
+  });
+  assert.equal(await worker.body(oversized), null);
+});
+
+test("Worker source retains rate limits, strict CORS, upload bounds and legacy shutdown", () => {
   assert.match(source, /challenge_ip_rate_limits/);
   assert.match(source, /rate_limited/);
   assert.match(source, /Access-Control-Allow-Origin/);
-  assert.match(source, /MAX_BODY_BYTES|MAX_JSON_BYTES|1\s*\*\s*1024\s*\*\s*1024/);
+  assert.match(source, /MAX_JSON_BODY_BYTES\\s*=\\s*1024\\s*\\*\\s*1024/);
+  assert.match(source, /MAX_PATCH_BYTES\\s*=\\s*95\\s*\\*\\s*1024\\s*\\*\\s*1024/);
   assert.match(source, /legacy_api_disabled/);
 });
 
