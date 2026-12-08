@@ -192,3 +192,9 @@ test("D1 backup workflow encrypts the SQL export before artifact upload", () => 
   assert.ok(!workflow.includes("path: ipa-device-db-backup.sql
 "));
 });
+
+
+test("Cloudflare Cron Trigger is configured for scheduled cleanup", () => {
+  const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
+  assert.ok(config.triggers?.crons?.includes("17 * * * *"));
+});
