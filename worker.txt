@@ -1067,8 +1067,6 @@ async function authorizeDownload(req, env) {
   const patch = await env.DB.prepare("SELECT * FROM patches WHERE id=? AND active=1").bind(b.patchId).first();
   if (!patch) return json({ ok: false, error: "patch_not_found" }, 404);
 
-  const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
-  if (challengeError) return json({ ok: false, error: challengeError }, 403);
   const official = await officialBuildForHash(env, b.buildHash);
   if (!official) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
@@ -1084,6 +1082,11 @@ async function authorizeDownload(req, env) {
   if (!assignment) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
   }
+
+  // Consume the one-time challenge only after all non-cryptographic eligibility
+  // checks pass, so a disabled or misassigned Patch does not waste a valid challenge.
+  const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
 
   const { ticket, expiresAt } = await mintDownloadTicket(env, b.deviceId, row.license_id, patch.id);
   return json({
@@ -1143,10 +1146,16 @@ async function downloadPatch(req, env) {
     return json({ ok: false, error: "github_download_failed", detail: String(e) }, 502);
   }
 
-  const buffer = await gh.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+  let bytes;
+  try {
+    bytes = new Uint8Array(await gh.arrayBuffer());
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("patch-download-body-read-failed", String(e?.message || e));
+    return json({ ok: false, error: "github_download_read_failed" }, 502);
+  }
 
-  if (bytes.byteLength !== patch.size_bytes) {
+  if (bytes.byteLength !== Number(patch.size_bytes)) {
     console.error("patch-size-mismatch", JSON.stringify({
       patchId: patch.id, expected: patch.size_bytes, actual: bytes.byteLength
     }));
@@ -1157,7 +1166,14 @@ async function downloadPatch(req, env) {
     }, 502);
   }
 
-  const actualHash = await sha256(bytes);
+  let actualHash;
+  try {
+    actualHash = await sha256(bytes);
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("patch-download-hash-failed", String(e?.message || e));
+    return json({ ok: false, error: "patch_integrity_check_failed" }, 502);
+  }
   if (actualHash !== patch.sha256) {
     console.error("patch-sha256-mismatch", JSON.stringify({
       patchId: patch.id, expected: patch.sha256, actual: actualHash
@@ -1197,44 +1213,94 @@ async function listReplacementFiles(req, env) {
   const { results } = await env.DB.prepare("SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,created_at FROM replacement_files WHERE active=1 AND bundle_id=? AND official_ipa_id=? ORDER BY created_at DESC LIMIT 100").bind(bundleId,official.id).all();
   return json({ ok:true,files:results || [] });
 }
-async function authorizeReplacementDownload(req,env) {
-  const b=await body(req);
-  if(!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) || typeof b.replacementFileId!=='string' || !b.replacementFileId.trim() || b.replacementFileId.length>128 || typeof b.bundleId!=='string' || !b.bundleId.trim()) return json({ok:false,error:'invalid_request'},400);
-  const keyHash=await sha256(b.licenseKey);
-  const row=await env.DB.prepare("SELECT l.id AS license_id,l.status AS license_status,l.expires_at,d.status AS device_status,d.public_key FROM licenses l JOIN devices d ON d.license_id=l.id WHERE l.key_hash=? AND d.id=?").bind(keyHash,b.deviceId).first();
-  if(!row) return json({ok:false,error:'device_not_registered'},403);
-  if(row.license_status!=='active') return json({ok:false,error:'license_invalid'},403);
-  if(row.expires_at && Number(row.expires_at)<now()) return json({ok:false,error:'license_expired'},403);
-  if(row.device_status!=='active') return json({ok:false,error:'device_blocked'},403);
-  if(!row.public_key) return json({ok:false,error:'device_key_missing'},403);
-  const file=await env.DB.prepare('SELECT * FROM replacement_files WHERE id=? AND active=1 AND bundle_id=? AND official_ipa_id=?').bind(b.replacementFileId,b.bundleId,(await officialBuildForHash(env,b.buildHash))?.id || '').first();
-  if(!file) return json({ok:false,error:'replacement_file_not_found'},404);
-  const challengeError=await consumeAndVerifyChallenge(env,b,'replacement_download',row.public_key);
-  if(challengeError) return json({ok:false,error:challengeError},403);
-  const official=await officialBuildForHash(env,b.buildHash);
-  if(!official) return json({ok:false,error:'official_ipa_required'},403);
-  const minted=await mintDownloadTicket(env,b.deviceId,row.license_id,file.id);
-  return json({ok:true,ticket:minted.ticket,ticketExpiresAt:minted.expiresAt,file:{id:file.id,name:file.name,bundleId:file.bundle_id,relativePath:file.relative_path,size:file.size_bytes,sha256:file.sha256}});
+async function authorizeReplacementDownload(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) ||
+      typeof b.replacementFileId !== "string" || !b.replacementFileId.trim() ||
+      b.replacementFileId.length > 128 || typeof b.bundleId !== "string" ||
+      !b.bundleId.trim() || b.bundleId.length > 180) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id = l.id
+    WHERE l.key_hash = ? AND d.id = ?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && Number(row.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
+
+  const official = await officialBuildForHash(env, b.buildHash);
+  if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
+  const unavailable = officialIPAModeError(official);
+  if (unavailable) return json(unavailable, 503);
+
+  const file = await env.DB.prepare(`
+    SELECT * FROM replacement_files
+    WHERE id = ? AND active = 1 AND bundle_id = ? AND official_ipa_id = ?
+  `).bind(b.replacementFileId, b.bundleId, official.id).first();
+  if (!file) return json({ ok: false, error: "replacement_file_not_found" }, 404);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "replacement_download", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  const minted = await mintDownloadTicket(env, b.deviceId, row.license_id, file.id);
+  return json({
+    ok: true,
+    ticket: minted.ticket,
+    ticketExpiresAt: minted.expiresAt,
+    file: {
+      id: file.id, name: file.name, bundleId: file.bundle_id,
+      relativePath: file.relative_path, size: file.size_bytes, sha256: file.sha256
+    }
+  });
 }
-async function authorizeReplacementApply(req,env) {
-  const b=await body(req);
-  if(!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) || typeof b.replacementFileId!=='string' || !b.replacementFileId.trim() || b.replacementFileId.length>128 || typeof b.bundleId!=='string' || !b.bundleId.trim()) return json({ok:false,error:'invalid_request'},400);
-  const keyHash=await sha256(b.licenseKey);
-  const row=await env.DB.prepare("SELECT l.id AS license_id,l.status AS license_status,l.expires_at,d.status AS device_status,d.public_key FROM licenses l JOIN devices d ON d.license_id=l.id WHERE l.key_hash=? AND d.id=?").bind(keyHash,b.deviceId).first();
-  if(!row) return json({ok:false,error:'device_not_registered'},403);
-  if(row.license_status!=='active') return json({ok:false,error:'license_invalid'},403);
-  if(row.expires_at && Number(row.expires_at)<now()) return json({ok:false,error:'license_expired'},403);
-  if(row.device_status!=='active') return json({ok:false,error:'device_blocked'},403);
-  if(!row.public_key) return json({ok:false,error:'device_key_missing'},403);
-  const file=await env.DB.prepare('SELECT id FROM replacement_files WHERE id=? AND active=1 AND bundle_id=? AND official_ipa_id=?').bind(b.replacementFileId,b.bundleId,(await officialBuildForHash(env,b.buildHash))?.id || '').first();
-  if(!file) return json({ok:false,error:'replacement_file_not_found'},403);
-  const official=await officialBuildForHash(env,b.buildHash);
-  if(!official) return json({ok:false,error:'official_ipa_required'},403);
-  const unavailable=officialIPAModeError(official); if(unavailable) return json(unavailable,503);
-  const challengeError=await consumeAndVerifyChallenge(env,b,'replacement_apply',row.public_key);
-  if(challengeError) return json({ok:false,error:challengeError},403);
-  await env.DB.prepare('UPDATE devices SET last_seen=? WHERE id=?').bind(now(),b.deviceId).run();
-  return json({ok:true,status:'active',action:'replacement_apply',replacementFileId:file.id,expiresAt:row.expires_at});
+async function authorizeReplacementApply(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) ||
+      typeof b.replacementFileId !== "string" || !b.replacementFileId.trim() ||
+      b.replacementFileId.length > 128 || typeof b.bundleId !== "string" ||
+      !b.bundleId.trim() || b.bundleId.length > 180) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id = l.id
+    WHERE l.key_hash = ? AND d.id = ?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && Number(row.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
+
+  const official = await officialBuildForHash(env, b.buildHash);
+  if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
+  const unavailable = officialIPAModeError(official);
+  if (unavailable) return json(unavailable, 503);
+
+  const file = await env.DB.prepare(`
+    SELECT id FROM replacement_files
+    WHERE id = ? AND active = 1 AND bundle_id = ? AND official_ipa_id = ?
+  `).bind(b.replacementFileId, b.bundleId, official.id).first();
+  if (!file) return json({ ok: false, error: "replacement_file_not_found" }, 403);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "replacement_apply", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  await env.DB.prepare("UPDATE devices SET last_seen=? WHERE id=?").bind(now(), b.deviceId).run();
+  return json({
+    ok: true, status: "active", action: "replacement_apply",
+    replacementFileId: file.id, expiresAt: row.expires_at
+  });
 }
 async function downloadReplacementFile(req,env) {
   const url=new URL(req.url);
@@ -1251,8 +1317,19 @@ async function downloadReplacementFile(req,env) {
   if(!file) return json({ok:false,error:'replacement_file_not_found'},404);
   if(!await consumeDownloadTicketAtomic(env,peek.id)) return json({ok:false,error:'ticket_consume_failed'},403);
   let gh; try { gh=await ghDownloadAsset(env,file.asset_id); } catch(e) { await rollbackDownloadTicket(env,peek.id); return json({ok:false,error:'github_download_failed',detail:String(e)},502); }
-  const bytes=new Uint8Array(await gh.arrayBuffer());
-  if(bytes.byteLength!==Number(file.size_bytes) || await sha256(bytes)!==file.sha256) { await rollbackDownloadTicket(env,peek.id); return json({ok:false,error:'replacement_integrity_check_failed'},502); }
+  let bytes;
+  try {
+    bytes = new Uint8Array(await gh.arrayBuffer());
+    const actualHash = await sha256(bytes);
+    if (bytes.byteLength !== Number(file.size_bytes) || actualHash !== file.sha256) {
+      await rollbackDownloadTicket(env, peek.id);
+      return json({ ok: false, error: "replacement_integrity_check_failed" }, 502);
+    }
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("replacement-download-read-or-hash-failed", String(e?.message || e));
+    return json({ ok: false, error: "replacement_download_read_failed" }, 502);
+  }
   await env.DB.prepare('UPDATE devices SET last_seen=? WHERE id=?').bind(now(),deviceId).run();
   const headers=new Headers(); headers.set('content-type','application/octet-stream'); headers.set('content-length',String(bytes.byteLength));
   headers.set('content-disposition','attachment; filename="'+String(file.asset_name).replace(/"/g,'')+'"');
