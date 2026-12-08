@@ -223,3 +223,35 @@ test("Signed License response preserves legacy top-level fields during rollout",
   assert.ok(signer.includes("return json({ ...payload, signedPayload:"));
   assert.ok(signer.includes("signature: b64url(signature)"));
 });
+
+test("Per-Patch iOS and hardware compatibility metadata is migrated, validated, signed and editable", () => {
+  const schema = section("async function ensurePatchSchema", "async function ensureOfficialIPASchema");
+  for (const column of ["min_ios_version", "max_ios_version", "hardware_families"]) {
+    assert.ok(schema.includes(column), "missing Patch compatibility column: " + column);
+  }
+
+  const compatibility = section("function parsePatchIOSVersion", "async function adminAssignPatchToIPA");
+  assert.match(compatibility, /normalizePatchCompatibility/);
+  assert.match(compatibility, /comparePatchIOSVersions/);
+  assert.match(compatibility, /invalid_patch_compatibility/);
+  assert.match(compatibility, /hardware_families/);
+
+  const upload = section("async function adminUploadPatch", "async function adminListReplacementFiles");
+  assert.match(upload, /minIOSVersion/);
+  assert.match(upload, /maxIOSVersion/);
+  assert.match(upload, /hardwareFamilies/);
+  assert.match(upload, /min_ios_version/);
+  assert.match(upload, /max_ios_version/);
+  assert.match(upload, /hardware_families/);
+
+  const manifest = section("async function listPatches", "async function authorizeDownload");
+  assert.match(manifest, /min_ios_version/);
+  assert.match(manifest, /max_ios_version/);
+  assert.match(manifest, /hardware_families/);
+
+  assert.ok(source.includes("/compatibility"));
+  assert.ok(source.includes("id=\"pMinIOS\""));
+  assert.ok(source.includes("id=\"pMaxIOS\""));
+  assert.ok(source.includes("id=\"pHardwareFamilies\""));
+  assert.ok(source.includes("Sửa tương thích"));
+});
