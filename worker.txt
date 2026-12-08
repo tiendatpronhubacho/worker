@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -218,10 +218,13 @@ function cors(req, env) {
 
   const origin = req.headers.get("Origin") || "";
   const requestOrigin = new URL(req.url).origin;
-  const allowed = env.ALLOWED_ORIGIN || requestOrigin;
+  // Exact-origin allowlist only. If ALLOWED_ORIGIN is unset, allow same-origin
+  // requests to this Worker; never reflect an arbitrary caller-supplied Origin.
+  const allowedOrigins = String(env.ALLOWED_ORIGIN || requestOrigin)
+    .split(",").map(value => value.trim()).filter(Boolean);
   const h = new Headers();
-  if (origin && (allowed === "*" || origin === allowed)) {
-    h.set("Access-Control-Allow-Origin", allowed === "*" ? "*" : origin);
+  if (origin && allowedOrigins.includes(origin)) {
+    h.set("Access-Control-Allow-Origin", origin);
   }
   h.set("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   h.set("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Download-Ticket,X-Device-Id");
@@ -293,8 +296,33 @@ async function admin(req, env) {
   return true;
 }
 
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+
 async function body(req) {
-  try { return await req.json(); } catch { return null; }
+  const declared = Number(req.headers.get("content-length") || 0);
+  if (declared > MAX_JSON_BODY_BYTES || !req.body) return null;
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_JSON_BODY_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    try { await reader.cancel(); } catch {}
+    return null;
+  }
 }
 
 function repairMojibake(input) {
@@ -484,6 +512,15 @@ async function ensurePatchSchema(env) {
   if (!(patchColumns.results || []).some(c => c.name === "category")) {
     await env.DB.prepare("ALTER TABLE patches ADD COLUMN category TEXT NOT NULL DEFAULT 'legacy'").run();
   }
+  if (!(patchColumns.results || []).some(c => c.name === "min_ios_version")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN min_ios_version TEXT NOT NULL DEFAULT '16.0'").run();
+  }
+  if (!(patchColumns.results || []).some(c => c.name === "max_ios_version")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN max_ios_version TEXT").run();
+  }
+  if (!(patchColumns.results || []).some(c => c.name === "hardware_families")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN hardware_families TEXT NOT NULL DEFAULT '[\"all\"]'").run();
+  }
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS idx_patches_active ON patches(active, target, channel)"
   ).run();
@@ -562,9 +599,42 @@ async function ensureLicenseUISchema(env) {
   `).run();
 }
 
+let adminAuditSchemaPromise;
+
+async function ensureAdminAuditSchema(env) {
+  if (!adminAuditSchemaPromise) {
+    adminAuditSchemaPromise = (async () => {
+      await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_audit_log (
+        id TEXT PRIMARY KEY,
+        action TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`).run();
+      await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC)").run();
+    })().catch(error => { adminAuditSchemaPromise = null; throw error; });
+  }
+  await adminAuditSchemaPromise;
+}
+
+async function recordAdminAudit(env, req, response) {
+  const url = new URL(req.url);
+  if (!url.pathname.startsWith("/admin/api/") || !["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return;
+  if (response.status < 200 || response.status >= 400) return;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO admin_audit_log(id,action,resource,status,created_at) VALUES(?,?,?,?,?)"
+    ).bind(uuid(), req.method, url.pathname.slice(0, 200), response.status, now()).run();
+  } catch (error) {
+    console.error("admin-audit-write-failed", String(error));
+  }
+}
+
 async function ensureAllSchemas(env) {
 
   try {
+    await ensureAdminAuthSchema(env);
+    await ensureAdminAuditSchema(env);
     await ensureLicensesSchema(env);
     await ensureLicenseMetadata(env);
     await ensureDevicesSchema(env);
@@ -850,20 +920,23 @@ async function registerDevice(req, env) {
 
   const t = now();
   if (!existing) {
-    const count = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM devices WHERE license_id=? AND status='active'"
-    ).bind(license.id).first();
-    if ((count?.n || 0) >= license.max_devices) return json({ ok: false, error: "device_limit_reached" }, 403);
-    await env.DB.prepare(
-      "INSERT INTO devices(id,license_id,status,app_version,first_seen,last_seen,public_key) VALUES(?,?,'active',?,?,?,?)"
-    ).bind(b.deviceId, license.id, String(b.appVersion || "").slice(0, 40), t, t, b.publicKey).run();
+    // Enforce the cap in the INSERT statement itself. A separate COUNT then
+    // INSERT permits two concurrent registrations to both pass the old limit.
+    const inserted = await env.DB.prepare(
+      "INSERT INTO devices(id,license_id,status,app_version,first_seen,last_seen,public_key) " +
+      "SELECT ?,?,'active',?,?,?,? WHERE " +
+      "(SELECT COUNT(*) FROM devices WHERE license_id=? AND status='active') < ?"
+    ).bind(b.deviceId, license.id, String(b.appVersion || "").slice(0, 40), t, t, b.publicKey, license.id, Math.max(1, Number(license.max_devices) || 1)).run();
+    if ((inserted.meta?.changes || 0) !== 1) {
+      return json({ ok: false, error: "device_limit_reached" }, 403);
+    }
   } else {
     await env.DB.prepare(
       "UPDATE devices SET last_seen=?,app_version=?,public_key=COALESCE(public_key,?) WHERE id=? AND license_id=?"
     ).bind(t, String(b.appVersion || "").slice(0, 40), b.publicKey, b.deviceId, license.id).run();
   }
 
-  return json({ ok: true, status: "active", expiresAt: license.expires_at, label: license.label, deviceId: b.deviceId });
+  return signLicenseResponse(env, { ok: true, status: "active", expiresAt: license.expires_at, label: license.label, deviceId: b.deviceId, buildHash: String(b.buildHash || "").toLowerCase(), issuedAt: now() });
 }
 
 async function verifyDevice(req, env) {
@@ -889,7 +962,7 @@ async function verifyDevice(req, env) {
 
   await env.DB.prepare("UPDATE devices SET last_seen=?,app_version=? WHERE id=?")
     .bind(now(), String(b.appVersion || "").slice(0, 40), b.deviceId).run();
-  return json({ ok: true, status: "active", expiresAt: row.expires_at, label: row.label });
+  return signLicenseResponse(env, { ok: true, status: "active", expiresAt: row.expires_at, label: row.label, deviceId: b.deviceId, buildHash: String(b.buildHash || "").toLowerCase(), issuedAt: now() });
 }
 
 // ---------- GitHub Release Store ----------
@@ -998,9 +1071,9 @@ async function rollbackDownloadTicket(env, ticketId) {
 
 let patchManifestSigningKeyPromise;
 
-async function signPatchManifest(env, payload) {
+async function signPayload(env, payload) {
   if (typeof env.PATCH_MANIFEST_PRIVATE_KEY !== "string" || !env.PATCH_MANIFEST_PRIVATE_KEY) {
-    throw new Error("patch_manifest_signing_key_missing");
+    throw new Error("response_signing_key_missing");
   }
   if (!patchManifestSigningKeyPromise) {
     patchManifestSigningKeyPromise = crypto.subtle.importKey(
@@ -1017,11 +1090,15 @@ async function signPatchManifest(env, payload) {
   const key = await patchManifestSigningKeyPromise;
   const signedPayload = encoder.encode(JSON.stringify(payload));
   const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", key, signedPayload));
-  return json({
-    ok: true,
-    signedPayload: b64url(signedPayload),
-    signature: b64url(signature)
-  });
+  return json({ ...payload, signedPayload: b64url(signedPayload), signature: b64url(signature) });
+}
+
+async function signPatchManifest(env, payload) {
+  return signPayload(env, payload);
+}
+
+async function signLicenseResponse(env, payload) {
+  return signPayload(env, payload);
 }
 
 async function listPatches(req, env) {
@@ -1034,11 +1111,20 @@ async function listPatches(req, env) {
   const official = await officialBuildForHash(env, buildHash);
   if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
   const { results } = await env.DB.prepare(
-    "SELECT id,name,version,channel,target,category,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?) OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)) ORDER BY created_at DESC LIMIT 50"
+    "SELECT id,name,version,channel,target,category,min_ios_version,max_ios_version,hardware_families,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?) OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)) ORDER BY created_at DESC LIMIT 50"
   ).bind(target, channel, official.id).all();
 
+  const manifestPatches = (results || []).map(row => {
+    let families = ["all"];
+    try {
+      const parsed = JSON.parse(row.hardware_families || '["all"]');
+      if (Array.isArray(parsed) && parsed.every(value => typeof value === "string")) families = parsed;
+    } catch {}
+    return { ...row, min_ios_version: row.min_ios_version || "16.0", max_ios_version: row.max_ios_version || null, hardware_families: families };
+  });
+
   try {
-    return await signPatchManifest(env, { ok: true, patches: results });
+    return await signPatchManifest(env, { ok: true, patches: manifestPatches });
   } catch (error) {
     console.error("patch-manifest-signing-failed", String(error));
     return json({ ok: false, error: "manifest_signing_unavailable" }, 503);
@@ -1067,8 +1153,6 @@ async function authorizeDownload(req, env) {
   const patch = await env.DB.prepare("SELECT * FROM patches WHERE id=? AND active=1").bind(b.patchId).first();
   if (!patch) return json({ ok: false, error: "patch_not_found" }, 404);
 
-  const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
-  if (challengeError) return json({ ok: false, error: challengeError }, 403);
   const official = await officialBuildForHash(env, b.buildHash);
   if (!official) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
@@ -1084,6 +1168,11 @@ async function authorizeDownload(req, env) {
   if (!assignment) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
   }
+
+  // Consume the one-time challenge only after all non-cryptographic eligibility
+  // checks pass, so a disabled or misassigned Patch does not waste a valid challenge.
+  const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
 
   const { ticket, expiresAt } = await mintDownloadTicket(env, b.deviceId, row.license_id, patch.id);
   return json({
@@ -1143,10 +1232,16 @@ async function downloadPatch(req, env) {
     return json({ ok: false, error: "github_download_failed", detail: String(e) }, 502);
   }
 
-  const buffer = await gh.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+  let bytes;
+  try {
+    bytes = new Uint8Array(await gh.arrayBuffer());
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("patch-download-body-read-failed", String(e?.message || e));
+    return json({ ok: false, error: "github_download_read_failed" }, 502);
+  }
 
-  if (bytes.byteLength !== patch.size_bytes) {
+  if (bytes.byteLength !== Number(patch.size_bytes)) {
     console.error("patch-size-mismatch", JSON.stringify({
       patchId: patch.id, expected: patch.size_bytes, actual: bytes.byteLength
     }));
@@ -1157,7 +1252,14 @@ async function downloadPatch(req, env) {
     }, 502);
   }
 
-  const actualHash = await sha256(bytes);
+  let actualHash;
+  try {
+    actualHash = await sha256(bytes);
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("patch-download-hash-failed", String(e?.message || e));
+    return json({ ok: false, error: "patch_integrity_check_failed" }, 502);
+  }
   if (actualHash !== patch.sha256) {
     console.error("patch-sha256-mismatch", JSON.stringify({
       patchId: patch.id, expected: patch.sha256, actual: actualHash
@@ -1197,44 +1299,94 @@ async function listReplacementFiles(req, env) {
   const { results } = await env.DB.prepare("SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,created_at FROM replacement_files WHERE active=1 AND bundle_id=? AND official_ipa_id=? ORDER BY created_at DESC LIMIT 100").bind(bundleId,official.id).all();
   return json({ ok:true,files:results || [] });
 }
-async function authorizeReplacementDownload(req,env) {
-  const b=await body(req);
-  if(!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) || typeof b.replacementFileId!=='string' || !b.replacementFileId.trim() || b.replacementFileId.length>128 || typeof b.bundleId!=='string' || !b.bundleId.trim()) return json({ok:false,error:'invalid_request'},400);
-  const keyHash=await sha256(b.licenseKey);
-  const row=await env.DB.prepare("SELECT l.id AS license_id,l.status AS license_status,l.expires_at,d.status AS device_status,d.public_key FROM licenses l JOIN devices d ON d.license_id=l.id WHERE l.key_hash=? AND d.id=?").bind(keyHash,b.deviceId).first();
-  if(!row) return json({ok:false,error:'device_not_registered'},403);
-  if(row.license_status!=='active') return json({ok:false,error:'license_invalid'},403);
-  if(row.expires_at && Number(row.expires_at)<now()) return json({ok:false,error:'license_expired'},403);
-  if(row.device_status!=='active') return json({ok:false,error:'device_blocked'},403);
-  if(!row.public_key) return json({ok:false,error:'device_key_missing'},403);
-  const file=await env.DB.prepare('SELECT * FROM replacement_files WHERE id=? AND active=1 AND bundle_id=? AND official_ipa_id=?').bind(b.replacementFileId,b.bundleId,(await officialBuildForHash(env,b.buildHash))?.id || '').first();
-  if(!file) return json({ok:false,error:'replacement_file_not_found'},404);
-  const challengeError=await consumeAndVerifyChallenge(env,b,'replacement_download',row.public_key);
-  if(challengeError) return json({ok:false,error:challengeError},403);
-  const official=await officialBuildForHash(env,b.buildHash);
-  if(!official) return json({ok:false,error:'official_ipa_required'},403);
-  const minted=await mintDownloadTicket(env,b.deviceId,row.license_id,file.id);
-  return json({ok:true,ticket:minted.ticket,ticketExpiresAt:minted.expiresAt,file:{id:file.id,name:file.name,bundleId:file.bundle_id,relativePath:file.relative_path,size:file.size_bytes,sha256:file.sha256}});
+async function authorizeReplacementDownload(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) ||
+      typeof b.replacementFileId !== "string" || !b.replacementFileId.trim() ||
+      b.replacementFileId.length > 128 || typeof b.bundleId !== "string" ||
+      !b.bundleId.trim() || b.bundleId.length > 180) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id = l.id
+    WHERE l.key_hash = ? AND d.id = ?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && Number(row.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
+
+  const official = await officialBuildForHash(env, b.buildHash);
+  if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
+  const unavailable = officialIPAModeError(official);
+  if (unavailable) return json(unavailable, 503);
+
+  const file = await env.DB.prepare(`
+    SELECT * FROM replacement_files
+    WHERE id = ? AND active = 1 AND bundle_id = ? AND official_ipa_id = ?
+  `).bind(b.replacementFileId, b.bundleId, official.id).first();
+  if (!file) return json({ ok: false, error: "replacement_file_not_found" }, 404);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "replacement_download", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  const minted = await mintDownloadTicket(env, b.deviceId, row.license_id, file.id);
+  return json({
+    ok: true,
+    ticket: minted.ticket,
+    ticketExpiresAt: minted.expiresAt,
+    file: {
+      id: file.id, name: file.name, bundleId: file.bundle_id,
+      relativePath: file.relative_path, size: file.size_bytes, sha256: file.sha256
+    }
+  });
 }
-async function authorizeReplacementApply(req,env) {
-  const b=await body(req);
-  if(!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) || typeof b.replacementFileId!=='string' || !b.replacementFileId.trim() || b.replacementFileId.length>128 || typeof b.bundleId!=='string' || !b.bundleId.trim()) return json({ok:false,error:'invalid_request'},400);
-  const keyHash=await sha256(b.licenseKey);
-  const row=await env.DB.prepare("SELECT l.id AS license_id,l.status AS license_status,l.expires_at,d.status AS device_status,d.public_key FROM licenses l JOIN devices d ON d.license_id=l.id WHERE l.key_hash=? AND d.id=?").bind(keyHash,b.deviceId).first();
-  if(!row) return json({ok:false,error:'device_not_registered'},403);
-  if(row.license_status!=='active') return json({ok:false,error:'license_invalid'},403);
-  if(row.expires_at && Number(row.expires_at)<now()) return json({ok:false,error:'license_expired'},403);
-  if(row.device_status!=='active') return json({ok:false,error:'device_blocked'},403);
-  if(!row.public_key) return json({ok:false,error:'device_key_missing'},403);
-  const file=await env.DB.prepare('SELECT id FROM replacement_files WHERE id=? AND active=1 AND bundle_id=? AND official_ipa_id=?').bind(b.replacementFileId,b.bundleId,(await officialBuildForHash(env,b.buildHash))?.id || '').first();
-  if(!file) return json({ok:false,error:'replacement_file_not_found'},403);
-  const official=await officialBuildForHash(env,b.buildHash);
-  if(!official) return json({ok:false,error:'official_ipa_required'},403);
-  const unavailable=officialIPAModeError(official); if(unavailable) return json(unavailable,503);
-  const challengeError=await consumeAndVerifyChallenge(env,b,'replacement_apply',row.public_key);
-  if(challengeError) return json({ok:false,error:challengeError},403);
-  await env.DB.prepare('UPDATE devices SET last_seen=? WHERE id=?').bind(now(),b.deviceId).run();
-  return json({ok:true,status:'active',action:'replacement_apply',replacementFileId:file.id,expiresAt:row.expires_at});
+async function authorizeReplacementApply(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) ||
+      typeof b.replacementFileId !== "string" || !b.replacementFileId.trim() ||
+      b.replacementFileId.length > 128 || typeof b.bundleId !== "string" ||
+      !b.bundleId.trim() || b.bundleId.length > 180) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id = l.id
+    WHERE l.key_hash = ? AND d.id = ?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && Number(row.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
+
+  const official = await officialBuildForHash(env, b.buildHash);
+  if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
+  const unavailable = officialIPAModeError(official);
+  if (unavailable) return json(unavailable, 503);
+
+  const file = await env.DB.prepare(`
+    SELECT id FROM replacement_files
+    WHERE id = ? AND active = 1 AND bundle_id = ? AND official_ipa_id = ?
+  `).bind(b.replacementFileId, b.bundleId, official.id).first();
+  if (!file) return json({ ok: false, error: "replacement_file_not_found" }, 403);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "replacement_apply", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  await env.DB.prepare("UPDATE devices SET last_seen=? WHERE id=?").bind(now(), b.deviceId).run();
+  return json({
+    ok: true, status: "active", action: "replacement_apply",
+    replacementFileId: file.id, expiresAt: row.expires_at
+  });
 }
 async function downloadReplacementFile(req,env) {
   const url=new URL(req.url);
@@ -1251,8 +1403,19 @@ async function downloadReplacementFile(req,env) {
   if(!file) return json({ok:false,error:'replacement_file_not_found'},404);
   if(!await consumeDownloadTicketAtomic(env,peek.id)) return json({ok:false,error:'ticket_consume_failed'},403);
   let gh; try { gh=await ghDownloadAsset(env,file.asset_id); } catch(e) { await rollbackDownloadTicket(env,peek.id); return json({ok:false,error:'github_download_failed',detail:String(e)},502); }
-  const bytes=new Uint8Array(await gh.arrayBuffer());
-  if(bytes.byteLength!==Number(file.size_bytes) || await sha256(bytes)!==file.sha256) { await rollbackDownloadTicket(env,peek.id); return json({ok:false,error:'replacement_integrity_check_failed'},502); }
+  let bytes;
+  try {
+    bytes = new Uint8Array(await gh.arrayBuffer());
+    const actualHash = await sha256(bytes);
+    if (bytes.byteLength !== Number(file.size_bytes) || actualHash !== file.sha256) {
+      await rollbackDownloadTicket(env, peek.id);
+      return json({ ok: false, error: "replacement_integrity_check_failed" }, 502);
+    }
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("replacement-download-read-or-hash-failed", String(e?.message || e));
+    return json({ ok: false, error: "replacement_download_read_failed" }, 502);
+  }
   await env.DB.prepare('UPDATE devices SET last_seen=? WHERE id=?').bind(now(),deviceId).run();
   const headers=new Headers(); headers.set('content-type','application/octet-stream'); headers.set('content-length',String(bytes.byteLength));
   headers.set('content-disposition','attachment; filename="'+String(file.asset_name).replace(/"/g,'')+'"');
@@ -1357,7 +1520,59 @@ async function adminListPatches(env) {
     FROM patches p LEFT JOIN official_ipa_builds o ON o.id=p.official_ipa_id
     ORDER BY p.created_at DESC LIMIT 200
   `).all();
-  return json({ patches: results });
+  const patches = (results || []).map(row => {
+    let families = ["all"];
+    try {
+      const parsed = JSON.parse(row.hardware_families || '["all"]');
+      if (Array.isArray(parsed) && parsed.every(value => typeof value === "string")) families = parsed;
+    } catch {}
+    return { ...row, min_ios_version: row.min_ios_version || "16.0", max_ios_version: row.max_ios_version || null, hardware_families: families };
+  });
+  return json({ patches });
+}
+
+function parsePatchIOSVersion(value) {
+  const text = String(value || "").trim();
+  if (!/^\d{1,2}\.\d{1,2}(?:\.\d{1,2})?$/.test(text)) return null;
+  return text.split(".").map(Number);
+}
+
+function comparePatchIOSVersions(left, right) {
+  for (let index = 0; index < 3; index++) {
+    const a = left[index] || 0;
+    const b = right[index] || 0;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
+function normalizePatchCompatibility(minRaw, maxRaw, familiesRaw) {
+  const minText = String(minRaw || "16.0").trim();
+  const maxText = String(maxRaw || "").trim();
+  const min = parsePatchIOSVersion(minText);
+  const max = maxText ? parsePatchIOSVersion(maxText) : null;
+  if (!min || (maxText && !max) || (max && comparePatchIOSVersions(min, max) > 0)) return null;
+
+  const raw = Array.isArray(familiesRaw) ? familiesRaw.join("|") : String(familiesRaw || "all");
+  const families = [...new Set(raw.split("|").map(value => value.trim()).filter(Boolean))];
+  if (!families.length || families.length > 24) return null;
+  const valid = families.every(value =>
+    ["all", "iphone", "ipad", "a10"].includes(value.toLowerCase()) ||
+    /^(iphone|ipad)\d{1,2},\d{1,2}$/i.test(value)
+  );
+  if (!valid || (families.some(value => value.toLowerCase() === "all") && families.length !== 1)) return null;
+  return { minIOSVersion: minText, maxIOSVersion: maxText || null, hardwareFamilies: families };
+}
+
+async function adminUpdatePatchCompatibility(req, env, patchId) {
+  const b = await body(req);
+  const compatibility = normalizePatchCompatibility(b?.minIOSVersion, b?.maxIOSVersion, b?.hardwareFamilies);
+  if (!compatibility) return json({ error: "invalid_patch_compatibility" }, 400);
+  const result = await env.DB.prepare(
+    "UPDATE patches SET min_ios_version=?,max_ios_version=?,hardware_families=? WHERE id=?"
+  ).bind(compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies), patchId).run();
+  if (Number(result?.meta?.changes || 0) !== 1) return json({ error: "patch_not_found" }, 404);
+  return json({ ok: true, patchId, ...compatibility });
 }
 
 async function adminAssignPatchToIPA(req, env, patchId) {
@@ -1383,8 +1598,14 @@ async function adminUploadPatch(req, env) {
   const notes = (url.searchParams.get("notes") || "").slice(0, 500);
   const filename = (url.searchParams.get("filename") || "").trim();
   const officialIPAId = (url.searchParams.get("officialIPAId") || "").trim();
+  const compatibility = normalizePatchCompatibility(
+    url.searchParams.get("minIOSVersion") || "16.0",
+    url.searchParams.get("maxIOSVersion") || "",
+    url.searchParams.get("hardwareFamilies") || "all"
+  );
 
   if (!name || !version) return json({ error: "name_and_version_required" }, 400);
+  if (!compatibility) return json({ error: "invalid_patch_compatibility" }, 400);
   if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
   const selectedIPA = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
   if (!selectedIPA) return json({ error: "selected_official_ipa_not_approved" }, 400);
@@ -1437,17 +1658,19 @@ async function adminUploadPatch(req, env) {
   try {
     if (existing) {
       await env.DB.prepare(
-        "UPDATE patches SET name=?,version=?,channel=?,target=?,category=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
+        "UPDATE patches SET name=?,version=?,channel=?,target=?,category=?,min_ios_version=?,max_ios_version=?,hardware_families=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
       ).bind(
-        name, version, channel, target, category, tag, asset.id, asset.name,
-        bytes.byteLength, digest, notes, officialIPAId, now(), id
+        name, version, channel, target, category,
+        compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies),
+        tag, asset.id, asset.name, bytes.byteLength, digest, notes, officialIPAId, now(), id
       ).run();
     } else {
       await env.DB.prepare(
-        "INSERT INTO patches(id,name,version,channel,target,category,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
+        "INSERT INTO patches(id,name,version,channel,target,category,min_ios_version,max_ios_version,hardware_families,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
       ).bind(
-        id, name, version, channel, target, category, tag, asset.id, asset.name,
-        bytes.byteLength, digest, notes, officialIPAId, now()
+        id, name, version, channel, target, category,
+        compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies),
+        tag, asset.id, asset.name, bytes.byteLength, digest, notes, officialIPAId, now()
       ).run();
     }
   } catch (e) {
@@ -1501,7 +1724,10 @@ async function adminUploadPatch(req, env) {
     replaced: Boolean(existing),
     sha256: digest,
     size: bytes.byteLength,
-    tag
+    tag,
+    minIOSVersion: compatibility.minIOSVersion,
+    maxIOSVersion: compatibility.maxIOSVersion,
+    hardwareFamilies: compatibility.hardwareFamilies
   });
 }
 
@@ -2061,10 +2287,15 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <input id="pNotes" placeholder="Ghi chú" style="flex:2;min-width:160px">
   </div>
   <div class="row">
+    <input id="pMinIOS" value="16.0" placeholder="iOS tối thiểu (vd 16.0)" style="width:190px">
+    <input id="pMaxIOS" placeholder="iOS tối đa (để trống = không giới hạn)" style="width:260px">
+    <input id="pHardwareFamilies" value="all" placeholder="all | iphone | ipad | iPhone13,4" style="flex:2;min-width:240px">
+  </div>
+  <div class="row">
     <input id="pFile" type="file" accept=".3105,.3106">
     <button onclick="uploadPatch()">Upload lên GitHub</button>
   </div>
-  <div class="small">Chọn IPA đã duyệt mà Patch này được phép hoạt động. Giới hạn file: 95 MB (giới hạn body của Cloudflare Workers).</div>
+  <div class="small">Tương thích: iOS tối thiểu/tối đa và nhóm phần cứng. Nhập all, iphone, ipad, a10 hoặc mã máy chính xác như iPhone13,4; nhiều giá trị phân cách bằng dấu |. Giới hạn file: 95 MB.</div>
   <h3>Chọn Patch đã upload để gán sang IPA khác</h3>
   <div class="row"><select id="pReuseIPA" style="flex:2;min-width:220px"><option value="">Chọn IPA đích</option></select><button onclick="setAllReusePatches(true)" class="secondary">Chọn tất cả</button><button onclick="setAllReusePatches(false)" class="secondary">Bỏ chọn</button><button onclick="assignExistingPatch()">Gán Patch đã chọn</button></div>
   <div class="small">Đánh dấu từng Patch muốn dùng trên IPA đích. Có thể chọn nhiều Patch; file GitHub được dùng lại, không upload lại.</div>
@@ -2520,18 +2751,27 @@ async function loadPatches(){
         '<div class="small">'+esc(new Date(Number(p.created_at)*1000).toLocaleString())+'</div></div>'+
         '<p class="small">Asset: '+esc(p.asset_name)+' · '+esc(bytes(p.size_bytes))+'</p>'+
         '<p class="small">IPA áp dụng: '+esc(p.official_ipa_file_name||"Tất cả IPA đã duyệt (Patch cũ)")+'</p>'+
+        '<p class="small">Tương thích: iOS '+esc(p.min_ios_version||"16.0")+' – '+esc(p.max_ios_version||"không giới hạn")+' · Phần cứng: '+esc((p.hardware_families||["all"]).join(" | "))+'</p>'+
         '<p class="small">SHA-256: <code>'+esc(p.sha256)+'</code></p>'+
         '<p class="small">Release tag: <code>'+esc(p.release_tag)+'</code></p>'+
         (p.notes?'<p class="small">Ghi chú: '+esc(p.notes)+'</p>':'')+
         '<div class="actions">'+
         '<button data-action="toggle" class="'+(p.active?'danger':'')+'">'+(p.active?'Tắt':'Bật')+'</button>'+
         '<button class="secondary" data-action="copysha">Sao chép SHA-256</button>'+
+        '<button class="secondary" data-action="compat">Sửa tương thích</button>'+
         '<button class="danger" data-action="delete">Xóa</button></div>';
       div.querySelector('[data-action="toggle"]').onclick=async()=>{
         try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/toggle','POST',{active:!p.active});await loadPatches();}
         catch(e){alert(e.message);}
       };
       div.querySelector('[data-action="copysha"]').onclick=()=>copyText(p.sha256);
+      div.querySelector('[data-action="compat"]').onclick=async()=>{
+        const min=prompt('iOS tối thiểu (vd 16.0):',p.min_ios_version||'16.0');if(min===null)return;
+        const max=prompt('iOS tối đa (để trống = không giới hạn):',p.max_ios_version||'');if(max===null)return;
+        const families=prompt('Phần cứng: all | iphone | ipad | a10 | mã máy; nhiều giá trị cách nhau bằng |:',(p.hardware_families||['all']).join('|'));if(families===null)return;
+        try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/compatibility','POST',{minIOSVersion:min,maxIOSVersion:max,hardwareFamilies:families});await loadPatches();}
+        catch(e){alert('Không cập nhật được tương thích: '+e.message);}
+      };
       div.querySelector('[data-action="delete"]').onclick=async()=>{
         if(!confirm('Xóa Patch này khỏi D1 và GitHub Release?'))return;
         try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/delete','POST',{});await loadPatches();}
@@ -2801,12 +3041,15 @@ async function uploadPatch(){
   const category=document.getElementById('pCategory').value;
   const notes=document.getElementById('pNotes').value.trim();
   const officialIPAId=document.getElementById('pOfficialIPA').value;
+  const minIOSVersion=document.getElementById('pMinIOS').value.trim()||'16.0';
+  const maxIOSVersion=document.getElementById('pMaxIOS').value.trim();
+  const hardwareFamilies=document.getElementById('pHardwareFamilies').value.trim()||'all';
   if(!officialIPAId){alert('Hãy duyệt IPA trước và chọn IPA áp dụng cho Patch.');return;}
   if(!f){alert('Chọn file .3105 hoặc .3106');return;}
   if(!/\.(3105|3106)$/i.test(f.name)){alert('File phải có đuôi .3105 hoặc .3106');return;}
   if(!name||!version){alert('Nhập tên và phiên bản');return;}
   if(f.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
-  const qs=new URLSearchParams({name,version,channel,target,category,notes,filename:f.name,officialIPAId});
+  const qs=new URLSearchParams({name,version,channel,target,category,notes,filename:f.name,officialIPAId,minIOSVersion,maxIOSVersion,hardwareFamilies});
   const status=document.getElementById('pUploadStatus');
   status.textContent='Đang upload '+f.name+' ('+bytes(f.size)+')...';
   try{
@@ -3210,12 +3453,15 @@ async function handle(req, env) {
     let mediaURL;
     try { mediaURL = new URL(raw); } catch { return json({error:"invalid_media_url"},400); }
     const expectedPath = `/${ghRepo(env)}/releases/download/`;
-    if (mediaURL.protocol !== "https:" || mediaURL.hostname !== "github.com" || !mediaURL.pathname.startsWith(expectedPath)) {
+    if (mediaURL.protocol !== "https:" || mediaURL.hostname !== "github.com" ||
+        mediaURL.username || mediaURL.password || mediaURL.port ||
+        mediaURL.search || mediaURL.hash || !mediaURL.pathname.startsWith(expectedPath)) {
       return json({error:"media_url_not_allowed"},400);
     }
 
-    // Resolve the private GitHub release asset through the authenticated API.
-    // Direct github.com/releases/download URLs do not work for private repos.
+    // This public proxy is exclusively for assets created by the Admin theme
+    // uploader. Never use the Worker GitHub token to proxy arbitrary private
+    // release assets (Patch, Replacement, IPA, or other repository files).
     const assetPath = mediaURL.pathname.slice(expectedPath.length);
     const pathParts = assetPath.split("/");
     if (pathParts.length !== 2 || !pathParts[0] || !pathParts[1]) {
@@ -3227,6 +3473,11 @@ async function handle(req, env) {
       assetName = decodeURIComponent(pathParts[1]);
     } catch {
       return json({error:"invalid_media_asset_path"},400);
+    }
+    if (!/^theme-bg-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tag) ||
+        !/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/.test(assetName) ||
+        !/\.(?:jpe?g|png|webp|mp4|mp3)$/i.test(assetName)) {
+      return json({error:"theme_media_asset_not_allowed"},403);
     }
 
     let releaseResponse;
@@ -3244,7 +3495,14 @@ async function handle(req, env) {
     const release = await releaseResponse.json();
     const asset = (release.assets || []).find(item => item.name === assetName);
     if (!asset) return json({error:"github_media_asset_not_found"},404);
+    if (!Number.isSafeInteger(Number(asset.size)) || Number(asset.size) < 1 || Number(asset.size) > 90 * 1024 * 1024) {
+      return json({error:"theme_media_asset_size_invalid"},403);
+    }
 
+    const mediaType = /\.(?:jpe?g)$/i.test(assetName) ? "image/jpeg"
+      : /\.png$/i.test(assetName) ? "image/png"
+      : /\.webp$/i.test(assetName) ? "image/webp"
+      : /\.mp4$/i.test(assetName) ? "video/mp4" : "audio/mpeg";
     const assetHeaders = new Headers(await ghHeaders(env,"application/octet-stream"));
     const range = req.headers.get("Range");
     if (range) assetHeaders.set("Range",range);
@@ -3268,7 +3526,7 @@ async function handle(req, env) {
       const value = upstream.headers.get(key);
       if (value) responseHeaders.set(key,value);
     }
-    responseHeaders.set("Content-Type","video/mp4");
+    responseHeaders.set("Content-Type",mediaType);
     responseHeaders.set("Content-Disposition","inline");
     responseHeaders.set("Cache-Control","private, max-age=3600");
     responseHeaders.set("Access-Control-Allow-Origin","*");
@@ -3338,6 +3596,15 @@ async function handle(req, env) {
 
   if (path.startsWith("/admin/api/")) {
     if (!(await admin(req, env))) return json({ error: "unauthorized" }, 401);
+
+    if (path === "/admin/api/audit-log" && method === "GET") {
+      const requested = Number(url.searchParams.get("limit") || 50);
+      const limit = Number.isInteger(requested) ? Math.max(1, Math.min(100, requested)) : 50;
+      const { results } = await env.DB.prepare(
+        "SELECT id,action,resource,status,created_at FROM admin_audit_log ORDER BY created_at DESC LIMIT ?"
+      ).bind(limit).all();
+      return json({ ok: true, entries: results || [] });
+    }
 
     if (path === "/admin/api/ui-config" && method === "GET") {
       const row = await env.DB.prepare("SELECT config_json,updated_at FROM ui_config WHERE id='default'").first();
@@ -3566,6 +3833,9 @@ async function handle(req, env) {
     if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
     if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
 
+    const patchCompatibility = path.match(/^\/admin\/api\/patches\/([^/]+)\/compatibility$/);
+    if (patchCompatibility && method === "POST") return adminUpdatePatchCompatibility(req, env, decodeURIComponent(patchCompatibility[1]));
+
     const patchAssign = path.match(/^\/admin\/api\/patches\/([^/]+)\/assign$/);
     if (patchAssign && method === "POST") return adminAssignPatchToIPA(req, env, decodeURIComponent(patchAssign[1]));
 
@@ -3668,10 +3938,26 @@ async function handle(req, env) {
 export default {
   async fetch(req, env) {
     try {
-      return withCors(await handle(req, env), req, env);
+      const response = await handle(req, env);
+      await recordAdminAudit(env, req, response);
+      return withCors(response, req, env);
     } catch (e) {
       console.error("license-worker-error", e);
       return withCors(json({ ok: false, error: "internal_error" }, 500), req, env);
     }
+  },
+  async scheduled(controller, env, ctx) {
+    const cleanup = (async () => {
+      await schemasReady(env);
+      const timestamp = now();
+      const results = await env.DB.batch([
+        env.DB.prepare("DELETE FROM license_challenges WHERE expires_at < ? OR (consumed_at IS NOT NULL AND consumed_at < ?)").bind(timestamp, timestamp - 7 * 86400),
+        env.DB.prepare("DELETE FROM download_tickets WHERE expires_at < ? OR (consumed_at IS NOT NULL AND consumed_at < ?)").bind(timestamp, timestamp - 86400),
+        env.DB.prepare("DELETE FROM admin_auth_attempts WHERE created_at < ?").bind(timestamp - 86400),
+        env.DB.prepare("DELETE FROM admin_audit_log WHERE created_at < ?").bind(timestamp - 180 * 86400)
+      ]);
+      console.log("scheduled-cleanup-complete", JSON.stringify({ tables: 4, statements: results.length }));
+    })().catch(error => console.error("scheduled-cleanup-failed", String(error)));
+    ctx.waitUntil(cleanup);
   }
 };

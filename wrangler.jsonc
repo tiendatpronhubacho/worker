@@ -11,5 +11,10 @@
       "database_name": "ipa-device-db",
       "database_id": "cdf7e756-ce9e-4922-a145-03acaf01362b"
     }
-  ]
+  ],
+  "triggers": {
+    "crons": [
+      "17 * * * *"
+    ]
+  }
 }
