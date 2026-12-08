@@ -125,3 +125,19 @@ test("Admin Control Center keeps its License, device, Patch, Replacement and ser
     assert.ok(source.includes(route), `missing Admin control: ${route}`);
   }
 });
+
+test("Public theme media proxy cannot read arbitrary private release assets", () => {
+  const media = section('if (path === "/v2/theme/media" && method === "GET")', 'if (path === "/v1/ui-config"');
+  assert.match(media, /theme-bg-/);
+  assert.match(media, /theme_media_asset_not_allowed/);
+  assert.match(media, /mediaURL\.username\s*\|\|\s*mediaURL\.password/);
+  assert.match(media, /90 \* 1024 \* 1024/);
+  assert.match(media, /responseHeaders\.set\("Content-Type",mediaType\)/);
+});
+
+test("Device registration enforces max_devices atomically in one INSERT", () => {
+  const register = section("async function registerDevice", "async function verifyDevice");
+  assert.match(register, /INSERT INTO devices[\s\S]*SELECT \?,\?,'active'[\s\S]*SELECT COUNT\(\*\) FROM devices WHERE license_id=\? AND status='active'[\s\S]*< \?/);
+  assert.doesNotMatch(register, /SELECT COUNT\(\*\) AS n FROM devices/);
+  assert.match(register, /inserted\.meta\?\.changes.*!== 1/);
+});
