@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -218,10 +218,13 @@ function cors(req, env) {
 
   const origin = req.headers.get("Origin") || "";
   const requestOrigin = new URL(req.url).origin;
-  const allowed = env.ALLOWED_ORIGIN || requestOrigin;
+  // Exact-origin allowlist only. If ALLOWED_ORIGIN is unset, allow same-origin
+  // requests to this Worker; never reflect an arbitrary caller-supplied Origin.
+  const allowedOrigins = String(env.ALLOWED_ORIGIN || requestOrigin)
+    .split(",").map(value => value.trim()).filter(Boolean);
   const h = new Headers();
-  if (origin && (allowed === "*" || origin === allowed)) {
-    h.set("Access-Control-Allow-Origin", allowed === "*" ? "*" : origin);
+  if (origin && allowedOrigins.includes(origin)) {
+    h.set("Access-Control-Allow-Origin", origin);
   }
   h.set("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   h.set("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Download-Ticket,X-Device-Id");
@@ -293,8 +296,33 @@ async function admin(req, env) {
   return true;
 }
 
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+
 async function body(req) {
-  try { return await req.json(); } catch { return null; }
+  const declared = Number(req.headers.get("content-length") || 0);
+  if (declared > MAX_JSON_BODY_BYTES || !req.body) return null;
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_JSON_BODY_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    try { await reader.cancel(); } catch {}
+    return null;
+  }
 }
 
 function repairMojibake(input) {
@@ -562,9 +590,42 @@ async function ensureLicenseUISchema(env) {
   `).run();
 }
 
+let adminAuditSchemaPromise;
+
+async function ensureAdminAuditSchema(env) {
+  if (!adminAuditSchemaPromise) {
+    adminAuditSchemaPromise = (async () => {
+      await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_audit_log (
+        id TEXT PRIMARY KEY,
+        action TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`).run();
+      await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC)").run();
+    })().catch(error => { adminAuditSchemaPromise = null; throw error; });
+  }
+  await adminAuditSchemaPromise;
+}
+
+async function recordAdminAudit(env, req, response) {
+  const url = new URL(req.url);
+  if (!url.pathname.startsWith("/admin/api/") || !["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return;
+  if (response.status < 200 || response.status >= 400) return;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO admin_audit_log(id,action,resource,status,created_at) VALUES(?,?,?,?,?)"
+    ).bind(uuid(), req.method, url.pathname.slice(0, 200), response.status, now()).run();
+  } catch (error) {
+    console.error("admin-audit-write-failed", String(error));
+  }
+}
+
 async function ensureAllSchemas(env) {
 
   try {
+    await ensureAdminAuthSchema(env);
+    await ensureAdminAuditSchema(env);
     await ensureLicensesSchema(env);
     await ensureLicenseMetadata(env);
     await ensureDevicesSchema(env);
@@ -3434,6 +3495,15 @@ async function handle(req, env) {
   if (path.startsWith("/admin/api/")) {
     if (!(await admin(req, env))) return json({ error: "unauthorized" }, 401);
 
+    if (path === "/admin/api/audit-log" && method === "GET") {
+      const requested = Number(url.searchParams.get("limit") || 50);
+      const limit = Number.isInteger(requested) ? Math.max(1, Math.min(100, requested)) : 50;
+      const { results } = await env.DB.prepare(
+        "SELECT id,action,resource,status,created_at FROM admin_audit_log ORDER BY created_at DESC LIMIT ?"
+      ).bind(limit).all();
+      return json({ ok: true, entries: results || [] });
+    }
+
     if (path === "/admin/api/ui-config" && method === "GET") {
       const row = await env.DB.prepare("SELECT config_json,updated_at FROM ui_config WHERE id='default'").first();
       let config = {};
@@ -3763,10 +3833,26 @@ async function handle(req, env) {
 export default {
   async fetch(req, env) {
     try {
-      return withCors(await handle(req, env), req, env);
+      const response = await handle(req, env);
+      await recordAdminAudit(env, req, response);
+      return withCors(response, req, env);
     } catch (e) {
       console.error("license-worker-error", e);
       return withCors(json({ ok: false, error: "internal_error" }, 500), req, env);
     }
+  },
+  async scheduled(controller, env, ctx) {
+    const cleanup = (async () => {
+      await schemasReady(env);
+      const timestamp = now();
+      const results = await env.DB.batch([
+        env.DB.prepare("DELETE FROM license_challenges WHERE expires_at < ? OR (consumed_at IS NOT NULL AND consumed_at < ?)").bind(timestamp, timestamp - 7 * 86400),
+        env.DB.prepare("DELETE FROM download_tickets WHERE expires_at < ? OR (consumed_at IS NOT NULL AND consumed_at < ?)").bind(timestamp, timestamp - 86400),
+        env.DB.prepare("DELETE FROM admin_auth_attempts WHERE created_at < ?").bind(timestamp - 86400),
+        env.DB.prepare("DELETE FROM admin_audit_log WHERE created_at < ?").bind(timestamp - 180 * 86400)
+      ]);
+      console.log("scheduled-cleanup-complete", JSON.stringify({ tables: 4, statements: results.length }));
+    })().catch(error => console.error("scheduled-cleanup-failed", String(error)));
+    ctx.waitUntil(cleanup);
   }
 };

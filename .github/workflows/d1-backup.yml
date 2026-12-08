@@ -31,10 +31,29 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.D1_BACKUP_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-      - name: Upload SQL backup
+      - name: Encrypt backup with AES-256-GCM
+        env:
+          D1_BACKUP_ENCRYPTION_KEY: ${{ secrets.D1_BACKUP_ENCRYPTION_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createCipheriv, randomBytes } from "node:crypto";
+          import { readFileSync, writeFileSync, rmSync } from "node:fs";
+          const rawKey = process.env.D1_BACKUP_ENCRYPTION_KEY || "";
+          const key = Buffer.from(rawKey, "base64");
+          if (key.length !== 32) throw new Error("D1_BACKUP_ENCRYPTION_KEY must be base64-encoded 32 bytes");
+          const input = readFileSync("ipa-device-db-backup.sql");
+          const nonce = randomBytes(12);
+          const cipher = createCipheriv("aes-256-gcm", key, nonce);
+          const ciphertext = Buffer.concat([cipher.update(input), cipher.final()]);
+          const tag = cipher.getAuthTag();
+          writeFileSync("ipa-device-db-backup.sql.enc", Buffer.concat([Buffer.from("IPAD1"), nonce, tag, ciphertext]));
+          rmSync("ipa-device-db-backup.sql", { force: true });
+          NODE
+
+      - name: Upload encrypted SQL backup
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ipa-device-db-backup
-          path: ipa-device-db-backup.sql
+          name: ipa-device-db-backup-encrypted
+          path: ipa-device-db-backup.sql.enc
           if-no-files-found: error
           retention-days: 30

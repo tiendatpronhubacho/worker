@@ -154,3 +154,41 @@ test("Device registration enforces max_devices atomically in one INSERT", () => 
   assert.doesNotMatch(register, /SELECT COUNT\(\*\) AS n FROM devices/);
   assert.match(register, /inserted\.meta\?\.changes.*!== 1/);
 });
+
+
+test("JSON request bodies are streamed and capped at one MiB", () => {
+  assert.ok(source.includes("MAX_JSON_BODY_BYTES = 1024 * 1024"));
+  assert.ok(source.includes("req.body.getReader()"));
+  assert.ok(source.includes("total > MAX_JSON_BODY_BYTES"));
+});
+
+test("CORS uses exact configured origins and does not reflect arbitrary origins", () => {
+  const cors = section("function cors(req, env)", "function withCors");
+  assert.ok(cors.includes('.split(",")'));
+  assert.ok(cors.includes("allowedOrigins.includes(origin)"));
+  assert.ok(!cors.includes('allowed === "*"'));
+});
+
+test("Admin mutations are audited without storing request bodies or credentials", () => {
+  assert.ok(source.includes("CREATE TABLE IF NOT EXISTS admin_audit_log"));
+  assert.ok(source.includes("INSERT INTO admin_audit_log(id,action,resource,status,created_at)"));
+  assert.ok(source.includes("/admin/api/audit-log"));
+  assert.ok(source.includes("DELETE FROM admin_audit_log WHERE created_at < ?"));
+});
+
+test("Scheduled cleanup removes expired challenges, tickets and old auth/audit rows", () => {
+  assert.ok(source.includes("async scheduled(controller, env, ctx)"));
+  assert.ok(source.includes("DELETE FROM license_challenges WHERE expires_at < ?"));
+  assert.ok(source.includes("DELETE FROM download_tickets WHERE expires_at < ?"));
+  assert.ok(source.includes("DELETE FROM admin_auth_attempts WHERE created_at < ?"));
+  assert.ok(source.includes("ctx.waitUntil(cleanup)"));
+});
+
+test("D1 backup workflow encrypts the SQL export before artifact upload", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/d1-backup.yml", import.meta.url), "utf8");
+  assert.ok(workflow.includes("D1_BACKUP_ENCRYPTION_KEY"));
+  assert.ok(workflow.includes("aes-256-gcm"));
+  assert.ok(workflow.includes("ipa-device-db-backup.sql.enc"));
+  assert.ok(!workflow.includes("path: ipa-device-db-backup.sql
+"));
+});
