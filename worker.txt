@@ -512,6 +512,15 @@ async function ensurePatchSchema(env) {
   if (!(patchColumns.results || []).some(c => c.name === "category")) {
     await env.DB.prepare("ALTER TABLE patches ADD COLUMN category TEXT NOT NULL DEFAULT 'legacy'").run();
   }
+  if (!(patchColumns.results || []).some(c => c.name === "min_ios_version")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN min_ios_version TEXT NOT NULL DEFAULT '16.0'").run();
+  }
+  if (!(patchColumns.results || []).some(c => c.name === "max_ios_version")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN max_ios_version TEXT").run();
+  }
+  if (!(patchColumns.results || []).some(c => c.name === "hardware_families")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN hardware_families TEXT NOT NULL DEFAULT '[\"all\"]'").run();
+  }
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS idx_patches_active ON patches(active, target, channel)"
   ).run();
@@ -1102,11 +1111,20 @@ async function listPatches(req, env) {
   const official = await officialBuildForHash(env, buildHash);
   if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
   const { results } = await env.DB.prepare(
-    "SELECT id,name,version,channel,target,category,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?) OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)) ORDER BY created_at DESC LIMIT 50"
+    "SELECT id,name,version,channel,target,category,min_ios_version,max_ios_version,hardware_families,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?) OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)) ORDER BY created_at DESC LIMIT 50"
   ).bind(target, channel, official.id).all();
 
+  const manifestPatches = (results || []).map(row => {
+    let families = ["all"];
+    try {
+      const parsed = JSON.parse(row.hardware_families || '["all"]');
+      if (Array.isArray(parsed) && parsed.every(value => typeof value === "string")) families = parsed;
+    } catch {}
+    return { ...row, min_ios_version: row.min_ios_version || "16.0", max_ios_version: row.max_ios_version || null, hardware_families: families };
+  });
+
   try {
-    return await signPatchManifest(env, { ok: true, patches: results });
+    return await signPatchManifest(env, { ok: true, patches: manifestPatches });
   } catch (error) {
     console.error("patch-manifest-signing-failed", String(error));
     return json({ ok: false, error: "manifest_signing_unavailable" }, 503);
@@ -1502,7 +1520,59 @@ async function adminListPatches(env) {
     FROM patches p LEFT JOIN official_ipa_builds o ON o.id=p.official_ipa_id
     ORDER BY p.created_at DESC LIMIT 200
   `).all();
-  return json({ patches: results });
+  const patches = (results || []).map(row => {
+    let families = ["all"];
+    try {
+      const parsed = JSON.parse(row.hardware_families || '["all"]');
+      if (Array.isArray(parsed) && parsed.every(value => typeof value === "string")) families = parsed;
+    } catch {}
+    return { ...row, min_ios_version: row.min_ios_version || "16.0", max_ios_version: row.max_ios_version || null, hardware_families: families };
+  });
+  return json({ patches });
+}
+
+function parsePatchIOSVersion(value) {
+  const text = String(value || "").trim();
+  if (!/^\d{1,2}\.\d{1,2}(?:\.\d{1,2})?$/.test(text)) return null;
+  return text.split(".").map(Number);
+}
+
+function comparePatchIOSVersions(left, right) {
+  for (let index = 0; index < 3; index++) {
+    const a = left[index] || 0;
+    const b = right[index] || 0;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
+function normalizePatchCompatibility(minRaw, maxRaw, familiesRaw) {
+  const minText = String(minRaw || "16.0").trim();
+  const maxText = String(maxRaw || "").trim();
+  const min = parsePatchIOSVersion(minText);
+  const max = maxText ? parsePatchIOSVersion(maxText) : null;
+  if (!min || (maxText && !max) || (max && comparePatchIOSVersions(min, max) > 0)) return null;
+
+  const raw = Array.isArray(familiesRaw) ? familiesRaw.join("|") : String(familiesRaw || "all");
+  const families = [...new Set(raw.split("|").map(value => value.trim()).filter(Boolean))];
+  if (!families.length || families.length > 24) return null;
+  const valid = families.every(value =>
+    ["all", "iphone", "ipad", "a10"].includes(value.toLowerCase()) ||
+    /^(iphone|ipad)\d{1,2},\d{1,2}$/i.test(value)
+  );
+  if (!valid || (families.some(value => value.toLowerCase() === "all") && families.length !== 1)) return null;
+  return { minIOSVersion: minText, maxIOSVersion: maxText || null, hardwareFamilies: families };
+}
+
+async function adminUpdatePatchCompatibility(req, env, patchId) {
+  const b = await body(req);
+  const compatibility = normalizePatchCompatibility(b?.minIOSVersion, b?.maxIOSVersion, b?.hardwareFamilies);
+  if (!compatibility) return json({ error: "invalid_patch_compatibility" }, 400);
+  const result = await env.DB.prepare(
+    "UPDATE patches SET min_ios_version=?,max_ios_version=?,hardware_families=? WHERE id=?"
+  ).bind(compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies), patchId).run();
+  if (Number(result?.meta?.changes || 0) !== 1) return json({ error: "patch_not_found" }, 404);
+  return json({ ok: true, patchId, ...compatibility });
 }
 
 async function adminAssignPatchToIPA(req, env, patchId) {
@@ -1528,8 +1598,14 @@ async function adminUploadPatch(req, env) {
   const notes = (url.searchParams.get("notes") || "").slice(0, 500);
   const filename = (url.searchParams.get("filename") || "").trim();
   const officialIPAId = (url.searchParams.get("officialIPAId") || "").trim();
+  const compatibility = normalizePatchCompatibility(
+    url.searchParams.get("minIOSVersion") || "16.0",
+    url.searchParams.get("maxIOSVersion") || "",
+    url.searchParams.get("hardwareFamilies") || "all"
+  );
 
   if (!name || !version) return json({ error: "name_and_version_required" }, 400);
+  if (!compatibility) return json({ error: "invalid_patch_compatibility" }, 400);
   if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
   const selectedIPA = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
   if (!selectedIPA) return json({ error: "selected_official_ipa_not_approved" }, 400);
@@ -1582,17 +1658,19 @@ async function adminUploadPatch(req, env) {
   try {
     if (existing) {
       await env.DB.prepare(
-        "UPDATE patches SET name=?,version=?,channel=?,target=?,category=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
+        "UPDATE patches SET name=?,version=?,channel=?,target=?,category=?,min_ios_version=?,max_ios_version=?,hardware_families=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
       ).bind(
-        name, version, channel, target, category, tag, asset.id, asset.name,
-        bytes.byteLength, digest, notes, officialIPAId, now(), id
+        name, version, channel, target, category,
+        compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies),
+        tag, asset.id, asset.name, bytes.byteLength, digest, notes, officialIPAId, now(), id
       ).run();
     } else {
       await env.DB.prepare(
-        "INSERT INTO patches(id,name,version,channel,target,category,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
+        "INSERT INTO patches(id,name,version,channel,target,category,min_ios_version,max_ios_version,hardware_families,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
       ).bind(
-        id, name, version, channel, target, category, tag, asset.id, asset.name,
-        bytes.byteLength, digest, notes, officialIPAId, now()
+        id, name, version, channel, target, category,
+        compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies),
+        tag, asset.id, asset.name, bytes.byteLength, digest, notes, officialIPAId, now()
       ).run();
     }
   } catch (e) {
@@ -1646,7 +1724,10 @@ async function adminUploadPatch(req, env) {
     replaced: Boolean(existing),
     sha256: digest,
     size: bytes.byteLength,
-    tag
+    tag,
+    minIOSVersion: compatibility.minIOSVersion,
+    maxIOSVersion: compatibility.maxIOSVersion,
+    hardwareFamilies: compatibility.hardwareFamilies
   });
 }
 
@@ -2206,10 +2287,15 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <input id="pNotes" placeholder="Ghi chú" style="flex:2;min-width:160px">
   </div>
   <div class="row">
+    <input id="pMinIOS" value="16.0" placeholder="iOS tối thiểu (vd 16.0)" style="width:190px">
+    <input id="pMaxIOS" placeholder="iOS tối đa (để trống = không giới hạn)" style="width:260px">
+    <input id="pHardwareFamilies" value="all" placeholder="all | iphone | ipad | iPhone13,4" style="flex:2;min-width:240px">
+  </div>
+  <div class="row">
     <input id="pFile" type="file" accept=".3105,.3106">
     <button onclick="uploadPatch()">Upload lên GitHub</button>
   </div>
-  <div class="small">Chọn IPA đã duyệt mà Patch này được phép hoạt động. Giới hạn file: 95 MB (giới hạn body của Cloudflare Workers).</div>
+  <div class="small">Tương thích: iOS tối thiểu/tối đa và nhóm phần cứng. Nhập all, iphone, ipad, a10 hoặc mã máy chính xác như iPhone13,4; nhiều giá trị phân cách bằng dấu |. Giới hạn file: 95 MB.</div>
   <h3>Chọn Patch đã upload để gán sang IPA khác</h3>
   <div class="row"><select id="pReuseIPA" style="flex:2;min-width:220px"><option value="">Chọn IPA đích</option></select><button onclick="setAllReusePatches(true)" class="secondary">Chọn tất cả</button><button onclick="setAllReusePatches(false)" class="secondary">Bỏ chọn</button><button onclick="assignExistingPatch()">Gán Patch đã chọn</button></div>
   <div class="small">Đánh dấu từng Patch muốn dùng trên IPA đích. Có thể chọn nhiều Patch; file GitHub được dùng lại, không upload lại.</div>
@@ -2665,18 +2751,27 @@ async function loadPatches(){
         '<div class="small">'+esc(new Date(Number(p.created_at)*1000).toLocaleString())+'</div></div>'+
         '<p class="small">Asset: '+esc(p.asset_name)+' · '+esc(bytes(p.size_bytes))+'</p>'+
         '<p class="small">IPA áp dụng: '+esc(p.official_ipa_file_name||"Tất cả IPA đã duyệt (Patch cũ)")+'</p>'+
+        '<p class="small">Tương thích: iOS '+esc(p.min_ios_version||"16.0")+' – '+esc(p.max_ios_version||"không giới hạn")+' · Phần cứng: '+esc((p.hardware_families||["all"]).join(" | "))+'</p>'+
         '<p class="small">SHA-256: <code>'+esc(p.sha256)+'</code></p>'+
         '<p class="small">Release tag: <code>'+esc(p.release_tag)+'</code></p>'+
         (p.notes?'<p class="small">Ghi chú: '+esc(p.notes)+'</p>':'')+
         '<div class="actions">'+
         '<button data-action="toggle" class="'+(p.active?'danger':'')+'">'+(p.active?'Tắt':'Bật')+'</button>'+
         '<button class="secondary" data-action="copysha">Sao chép SHA-256</button>'+
+        '<button class="secondary" data-action="compat">Sửa tương thích</button>'+
         '<button class="danger" data-action="delete">Xóa</button></div>';
       div.querySelector('[data-action="toggle"]').onclick=async()=>{
         try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/toggle','POST',{active:!p.active});await loadPatches();}
         catch(e){alert(e.message);}
       };
       div.querySelector('[data-action="copysha"]').onclick=()=>copyText(p.sha256);
+      div.querySelector('[data-action="compat"]').onclick=async()=>{
+        const min=prompt('iOS tối thiểu (vd 16.0):',p.min_ios_version||'16.0');if(min===null)return;
+        const max=prompt('iOS tối đa (để trống = không giới hạn):',p.max_ios_version||'');if(max===null)return;
+        const families=prompt('Phần cứng: all | iphone | ipad | a10 | mã máy; nhiều giá trị cách nhau bằng |:',(p.hardware_families||['all']).join('|'));if(families===null)return;
+        try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/compatibility','POST',{minIOSVersion:min,maxIOSVersion:max,hardwareFamilies:families});await loadPatches();}
+        catch(e){alert('Không cập nhật được tương thích: '+e.message);}
+      };
       div.querySelector('[data-action="delete"]').onclick=async()=>{
         if(!confirm('Xóa Patch này khỏi D1 và GitHub Release?'))return;
         try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/delete','POST',{});await loadPatches();}
@@ -2946,12 +3041,15 @@ async function uploadPatch(){
   const category=document.getElementById('pCategory').value;
   const notes=document.getElementById('pNotes').value.trim();
   const officialIPAId=document.getElementById('pOfficialIPA').value;
+  const minIOSVersion=document.getElementById('pMinIOS').value.trim()||'16.0';
+  const maxIOSVersion=document.getElementById('pMaxIOS').value.trim();
+  const hardwareFamilies=document.getElementById('pHardwareFamilies').value.trim()||'all';
   if(!officialIPAId){alert('Hãy duyệt IPA trước và chọn IPA áp dụng cho Patch.');return;}
   if(!f){alert('Chọn file .3105 hoặc .3106');return;}
   if(!/\.(3105|3106)$/i.test(f.name)){alert('File phải có đuôi .3105 hoặc .3106');return;}
   if(!name||!version){alert('Nhập tên và phiên bản');return;}
   if(f.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
-  const qs=new URLSearchParams({name,version,channel,target,category,notes,filename:f.name,officialIPAId});
+  const qs=new URLSearchParams({name,version,channel,target,category,notes,filename:f.name,officialIPAId,minIOSVersion,maxIOSVersion,hardwareFamilies});
   const status=document.getElementById('pUploadStatus');
   status.textContent='Đang upload '+f.name+' ('+bytes(f.size)+')...';
   try{
@@ -3734,6 +3832,9 @@ async function handle(req, env) {
 
     if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
     if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
+
+    const patchCompatibility = path.match(/^\/admin\/api\/patches\/([^/]+)\/compatibility$/);
+    if (patchCompatibility && method === "POST") return adminUpdatePatchCompatibility(req, env, decodeURIComponent(patchCompatibility[1]));
 
     const patchAssign = path.match(/^\/admin\/api\/patches\/([^/]+)\/assign$/);
     if (patchAssign && method === "POST") return adminAssignPatchToIPA(req, env, decodeURIComponent(patchAssign[1]));
