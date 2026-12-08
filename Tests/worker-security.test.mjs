@@ -191,8 +191,8 @@ test("Worker source retains rate limits, strict CORS, upload bounds and legacy s
   assert.match(source, /challenge_ip_rate_limits/);
   assert.match(source, /rate_limited/);
   assert.match(source, /Access-Control-Allow-Origin/);
-  assert.match(source, /MAX_JSON_BODY_BYTES\\s*=\\s*1024\\s*\\*\\s*1024/);
-  assert.match(source, /MAX_PATCH_BYTES\\s*=\\s*95\\s*\\*\\s*1024\\s*\\*\\s*1024/);
+  assert.match(source, /MAX_JSON_BODY_BYTES\s*=\s*1024\s*\*\s*1024/);
+  assert.match(source, /MAX_PATCH_BYTES\s*=\s*95\s*\*\s*1024\s*\*\s*1024/);
   assert.match(source, /legacy_api_disabled/);
 });
 
