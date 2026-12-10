@@ -1,0 +1,76 @@
+name: Sync UI UX Pro Max Skill
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/sync-ui-ux-pro-max.yml"
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream branch, tag, or commit to sync"
+        required: false
+        default: "main"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-ui-ux-pro-max-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  sync-skill:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Fetch upstream skill
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$UPSTREAM_REF" https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git /tmp/ui-ux-pro-max-upstream
+          test -f /tmp/ui-ux-pro-max-upstream/.claude/skills/ui-ux-pro-max/SKILL.md
+          test -f /tmp/ui-ux-pro-max-upstream/LICENSE
+          echo "UPSTREAM_COMMIT=$(git -C /tmp/ui-ux-pro-max-upstream rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Install skill for supported agents
+        run: |
+          set -euo pipefail
+          source_dir="/tmp/ui-ux-pro-max-upstream/.claude/skills/ui-ux-pro-max"
+          for target in ".claude/skills" ".agents/skills" ".github/skills"; do
+            mkdir -p "$target"
+            rm -rf "$target/ui-ux-pro-max"
+            cp -a "$source_dir" "$target/ui-ux-pro-max"
+            cp /tmp/ui-ux-pro-max-upstream/LICENSE "$target/ui-ux-pro-max/LICENSE"
+          done
+          cat > UI_UX_PRO_MAX_SOURCE.md <<EOF
+          # UI/UX Pro Max integration
+
+          Upstream: https://github.com/nextlevelbuilder/ui-ux-pro-max-skill
+          Synced commit: ${UPSTREAM_COMMIT}
+          Skill locations:
+          - .claude/skills/ui-ux-pro-max
+          - .agents/skills/ui-ux-pro-max
+          - .github/skills/ui-ux-pro-max
+
+          The skill is synced from the upstream MIT-licensed repository. Run the
+          "Sync UI UX Pro Max Skill" workflow manually to refresh it from upstream.
+          EOF
+
+      - name: Commit skill
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .claude/skills/ui-ux-pro-max .agents/skills/ui-ux-pro-max .github/skills/ui-ux-pro-max UI_UX_PRO_MAX_SOURCE.md
+          if git diff --cached --quiet; then
+            echo "Skill is already up to date."
+            exit 0
+          fi
+          git commit -m "chore: integrate UI UX Pro Max skill [skip ci]"
+          git push
