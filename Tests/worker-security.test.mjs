@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 
-const source = readFileSync(new URL("../worker.txt", import.meta.url), "utf8");
+const source = readFileSync(new URL("../worker.js", import.meta.url), "utf8");
 const temp = mkdtempSync(join(tmpdir(), "ipaproxy-worker-test-"));
 const modulePath = join(temp, "worker-under-test.mjs");
 writeFileSync(modulePath, source + "\nexport { consumeAndVerifyChallenge, body };\n");

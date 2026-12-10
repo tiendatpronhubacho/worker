@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const source = readFileSync(new URL("../worker.txt", import.meta.url), "utf8");
+const source = readFileSync(new URL("../worker.js", import.meta.url), "utf8");
 
 test("Worker keeps required production bindings and cryptographic primitives", () => {
   for (const token of [

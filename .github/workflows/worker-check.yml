@@ -5,7 +5,6 @@ on:
     branches: [main, "upgrade/**"]
     paths:
       - worker.js
-      - worker.txt
       - Tests/**
       - .github/workflows/worker-check.yml
       - .github/workflows/d1-backup.yml
@@ -15,7 +14,6 @@ on:
     branches: [main]
     paths:
       - worker.js
-      - worker.txt
       - Tests/**
       - .github/workflows/worker-check.yml
   workflow_dispatch:
@@ -32,10 +30,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-      - name: Check deployed Worker JavaScript syntax
+      - name: Check canonical Worker JavaScript syntax
         run: node --check --input-type=module < worker.js
-      - name: Check source-of-truth Worker syntax
-        run: node --check --input-type=module < worker.txt
       - name: Run Worker security and API contract tests
         run: node --test Tests/worker-contract.test.mjs
       - name: Run live cryptographic authorization tests

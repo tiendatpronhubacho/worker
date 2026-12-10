@@ -15,7 +15,7 @@ const MAX_OFFICIAL_IPA_BYTES = 95 * 1024 * 1024;
 
 // Bumped when schema shapes change. Forces the memoized bootstrap to re-run
 // (PRAGMA table_info, ALTER TABLE) even on a warm isolate.
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 14;
 
 async function sha256(value) {
   const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -218,10 +218,13 @@ function cors(req, env) {
 
   const origin = req.headers.get("Origin") || "";
   const requestOrigin = new URL(req.url).origin;
-  const allowed = env.ALLOWED_ORIGIN || requestOrigin;
+  // Exact-origin allowlist only. If ALLOWED_ORIGIN is unset, allow same-origin
+  // requests to this Worker; never reflect an arbitrary caller-supplied Origin.
+  const allowedOrigins = String(env.ALLOWED_ORIGIN || requestOrigin)
+    .split(",").map(value => value.trim()).filter(Boolean);
   const h = new Headers();
-  if (origin && (allowed === "*" || origin === allowed)) {
-    h.set("Access-Control-Allow-Origin", allowed === "*" ? "*" : origin);
+  if (origin && allowedOrigins.includes(origin)) {
+    h.set("Access-Control-Allow-Origin", origin);
   }
   h.set("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   h.set("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Download-Ticket,X-Device-Id");
@@ -293,8 +296,33 @@ async function admin(req, env) {
   return true;
 }
 
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+
 async function body(req) {
-  try { return await req.json(); } catch { return null; }
+  const declared = Number(req.headers.get("content-length") || 0);
+  if (declared > MAX_JSON_BODY_BYTES || !req.body) return null;
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_JSON_BODY_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    try { await reader.cancel(); } catch {}
+    return null;
+  }
 }
 
 function repairMojibake(input) {
@@ -376,7 +404,7 @@ async function ensureChallengesSchema(env) {
       id             TEXT PRIMARY KEY,
       challenge_hash TEXT NOT NULL UNIQUE,
       device_id      TEXT NOT NULL,
-      action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply')),
+      action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply','replacement_download','replacement_apply')),
       created_at     INTEGER NOT NULL,
       expires_at     INTEGER NOT NULL,
       consumed_at    INTEGER
@@ -390,11 +418,15 @@ async function ensureChallengesSchema(env) {
   const hasActionCheck = /CHECK\s*\(\s*action\s+IN\s*\(/i.test(tableSQL);
   const supportsPatchDownload = /'patch_download'/i.test(tableSQL);
   const supportsPatchApply = /'patch_apply'/i.test(tableSQL);
+  const supportsReplacementDownload = /'replacement_download'/i.test(tableSQL);
+  const supportsReplacementApply = /'replacement_apply'/i.test(tableSQL);
 
-  if (hasActionCheck && (!supportsPatchDownload || !supportsPatchApply)) {
+  if (hasActionCheck && (!supportsPatchDownload || !supportsPatchApply || !supportsReplacementDownload || !supportsReplacementApply)) {
     console.warn("challenge-schema-migration-start", JSON.stringify({
       oldSchemaHasPatchDownload: supportsPatchDownload,
-      oldSchemaHasPatchApply: supportsPatchApply
+      oldSchemaHasPatchApply: supportsPatchApply,
+      oldSchemaHasReplacementDownload: supportsReplacementDownload,
+      oldSchemaHasReplacementApply: supportsReplacementApply
     }));
 
     // D1 batch is transactional. Copy all rows, replace the constrained table,
@@ -406,7 +438,7 @@ async function ensureChallengesSchema(env) {
           id             TEXT PRIMARY KEY,
           challenge_hash TEXT NOT NULL UNIQUE,
           device_id      TEXT NOT NULL,
-          action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply')),
+          action         TEXT NOT NULL CHECK(action IN ('register','verify','patch_download','patch_apply','replacement_download','replacement_apply')),
           created_at     INTEGER NOT NULL,
           expires_at     INTEGER NOT NULL,
           consumed_at    INTEGER
@@ -429,17 +461,6 @@ async function ensureChallengesSchema(env) {
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_challenges_hash ON license_challenges(challenge_hash, device_id, action)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_challenges_device ON license_challenges(device_id, created_at)").run();
   }
-
-  // Store only a one-way digest of the Cloudflare source IP for challenge throttling.
-  await env.DB.prepare(`
-    CREATE TABLE IF NOT EXISTS challenge_ip_attempts (
-      ip_hash TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )
-  `).run();
-  await env.DB.prepare(
-    "CREATE INDEX IF NOT EXISTS idx_challenge_ip_attempts_recent ON challenge_ip_attempts(ip_hash, created_at)"
-  ).run();
 }
 
 async function ensureLicenseMetadata(env) {
@@ -490,6 +511,15 @@ async function ensurePatchSchema(env) {
   }
   if (!(patchColumns.results || []).some(c => c.name === "category")) {
     await env.DB.prepare("ALTER TABLE patches ADD COLUMN category TEXT NOT NULL DEFAULT 'legacy'").run();
+  }
+  if (!(patchColumns.results || []).some(c => c.name === "min_ios_version")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN min_ios_version TEXT NOT NULL DEFAULT '16.0'").run();
+  }
+  if (!(patchColumns.results || []).some(c => c.name === "max_ios_version")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN max_ios_version TEXT").run();
+  }
+  if (!(patchColumns.results || []).some(c => c.name === "hardware_families")) {
+    await env.DB.prepare("ALTER TABLE patches ADD COLUMN hardware_families TEXT NOT NULL DEFAULT '[\"all\"]'").run();
   }
   await env.DB.prepare(
     "CREATE INDEX IF NOT EXISTS idx_patches_active ON patches(active, target, channel)"
@@ -548,21 +578,69 @@ async function ensureReplacementFilesSchema(env) {
       asset_name TEXT NOT NULL,
       size_bytes INTEGER NOT NULL,
       sha256 TEXT NOT NULL,
+      official_ipa_id TEXT,
       active INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL
     )
   `).run();
-  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_replacement_files_active ON replacement_files(active, bundle_id, created_at)").run();
+  const columns = await env.DB.prepare("PRAGMA table_info(replacement_files)").all();
+  const names = new Set((columns.results || []).map(c => c.name));
+  if (!names.has("official_ipa_id")) await env.DB.prepare("ALTER TABLE replacement_files ADD COLUMN official_ipa_id TEXT").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_replacement_files_active ON replacement_files(active, bundle_id, official_ipa_id, created_at)").run();
+}
+
+async function ensureLicenseUISchema(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS ui_config (
+      id TEXT PRIMARY KEY,
+      config_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `).run();
+}
+
+let adminAuditSchemaPromise;
+
+async function ensureAdminAuditSchema(env) {
+  if (!adminAuditSchemaPromise) {
+    adminAuditSchemaPromise = (async () => {
+      await env.DB.prepare(`CREATE TABLE IF NOT EXISTS admin_audit_log (
+        id TEXT PRIMARY KEY,
+        action TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )`).run();
+      await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_log(created_at DESC)").run();
+    })().catch(error => { adminAuditSchemaPromise = null; throw error; });
+  }
+  await adminAuditSchemaPromise;
+}
+
+async function recordAdminAudit(env, req, response) {
+  const url = new URL(req.url);
+  if (!url.pathname.startsWith("/admin/api/") || !["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return;
+  if (response.status < 200 || response.status >= 400) return;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO admin_audit_log(id,action,resource,status,created_at) VALUES(?,?,?,?,?)"
+    ).bind(uuid(), req.method, url.pathname.slice(0, 200), response.status, now()).run();
+  } catch (error) {
+    console.error("admin-audit-write-failed", String(error));
+  }
 }
 
 async function ensureAllSchemas(env) {
 
   try {
+    await ensureAdminAuthSchema(env);
+    await ensureAdminAuditSchema(env);
     await ensureLicensesSchema(env);
     await ensureLicenseMetadata(env);
     await ensureDevicesSchema(env);
     await ensureChallengesSchema(env);
     await ensureServerSettings(env);
+    await ensureLicenseUISchema(env);
     await ensurePatchSchema(env);
     await ensureOfficialIPASchema(env);
     await ensureReplacementFilesSchema(env);
@@ -660,10 +738,73 @@ function serverUnavailable(mode, message) {
 
 // ---------- License challenge ----------
 
+// Per-source-IP challenge throttling. The existing per-device limit remains
+// in place; this second bucket prevents an attacker from rotating arbitrary
+// device IDs to exhaust challenge issuance. Cloudflare supplies CF-Connecting-IP.
+let challengeIPRateSchemaPromise;
+
+async function ensureChallengeIPRateSchema(env) {
+  if (!challengeIPRateSchemaPromise) {
+    challengeIPRateSchemaPromise = env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS challenge_ip_rate_limits (
+        ip_hash TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        request_count INTEGER NOT NULL
+      )
+    `).run().catch(error => {
+      challengeIPRateSchemaPromise = null;
+      throw error;
+    });
+  }
+  await challengeIPRateSchemaPromise;
+}
+
+async function enforceChallengeIPRateLimit(req, env) {
+  await ensureChallengeIPRateSchema(env);
+
+  const sourceIP = req.headers.get("CF-Connecting-IP") || "unknown";
+  const ipHash = await sha256("license-challenge-ip:" + sourceIP);
+  const timestamp = now();
+  const windowStart = Math.floor(timestamp / 60) * 60;
+
+  await env.DB.prepare(`
+    INSERT INTO challenge_ip_rate_limits(ip_hash, window_start, request_count)
+    VALUES(?,?,1)
+    ON CONFLICT(ip_hash) DO UPDATE SET
+      request_count = CASE
+        WHEN challenge_ip_rate_limits.window_start = excluded.window_start
+          THEN challenge_ip_rate_limits.request_count + 1
+        ELSE 1
+      END,
+      window_start = excluded.window_start
+  `).bind(ipHash, windowStart).run();
+
+  const row = await env.DB.prepare(
+    "SELECT request_count FROM challenge_ip_rate_limits WHERE ip_hash=?"
+  ).bind(ipHash).first();
+
+  // 60 challenges per source IP per rolling minute bucket. The per-device
+  // limiter below is stricter for normal single-device use (12/minute).
+  if (Number(row?.request_count || 0) > 60) {
+    return json({ ok: false, error: "rate_limited", retryAfter: 60 - (timestamp - windowStart) }, 429);
+  }
+
+  // Opportunistic cleanup keeps the small rate-limit table bounded.
+  if (timestamp % 97 === 0) {
+    await env.DB.prepare(
+      "DELETE FROM challenge_ip_rate_limits WHERE window_start < ?"
+    ).bind(timestamp - 3600).run();
+  }
+  return null;
+}
+
 async function issueChallenge(req, env) {
+  const ipLimitResponse = await enforceChallengeIPRateLimit(req, env);
+  if (ipLimitResponse) return ipLimitResponse;
+
   const b = await body(req);
   if (!b || !validDeviceId(b.deviceId) ||
-      !["register", "verify", "patch_download", "patch_apply"].includes(b.action)) {
+      !["register", "verify", "patch_download", "patch_apply", "replacement_download", "replacement_apply"].includes(b.action)) {
     return json({ ok: false, error: "invalid_request" }, 400);
   }
   const officialIPA = await officialBuildForHash(env, b.buildHash);
@@ -685,27 +826,6 @@ async function issueChallenge(req, env) {
     throw e;
   }
   if ((recent?.n || 0) >= 12) return json({ ok: false, error: "rate_limited" }, 429);
-
-  // Additional per-IP limit: 60 challenges per rolling 60 seconds.
-  // Cloudflare supplies CF-Connecting-IP; persist only its SHA-256 digest.
-  const sourceIP = req.headers.get("CF-Connecting-IP") || "unknown";
-  const ipHash = await sha256("license-challenge-ip:" + sourceIP);
-  const recentByIP = await env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM challenge_ip_attempts WHERE ip_hash=? AND created_at>?"
-  ).bind(ipHash, t - 60).first();
-  if (Number(recentByIP?.n || 0) >= 60) {
-    return json({ ok: false, error: "rate_limited_ip" }, 429);
-  }
-  await env.DB.prepare(
-    "INSERT INTO challenge_ip_attempts(ip_hash,created_at) VALUES(?,?)"
-  ).bind(ipHash, t).run();
-
-  // Opportunistically prune old hashed-IP records during a wider window each minute.
-  // Cleanup is best-effort; old rows do not affect the rolling 60-second limit.
-  if (t % 60 < 10) {
-    await env.DB.prepare("DELETE FROM challenge_ip_attempts WHERE created_at<?")
-      .bind(t - 3600).run();
-  }
 
   const challenge = b64url(crypto.getRandomValues(new Uint8Array(32)));
   try {
@@ -756,11 +876,11 @@ async function consumeAndVerifyChallenge(env, b, action, publicKeyB64) {
   if (Number(row.expires_at) < now()) return "challenge_expired";
 
   const patchAction = action === "patch_download" || action === "patch_apply";
-  if (patchAction && (typeof b.patchId !== "string" || !b.patchId.trim() || b.patchId.length > 128)) {
-    return "patch_id_required";
-  }
-  const patchBinding = patchAction ? `\n${b.patchId}` : "";
-  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}\n${b.buildHash}${patchBinding}`;
+  const replacementAction = action === "replacement_download" || action === "replacement_apply";
+  if (patchAction && (typeof b.patchId !== "string" || !b.patchId.trim() || b.patchId.length > 128)) return "patch_id_required";
+  if (replacementAction && (typeof b.replacementFileId !== "string" || !b.replacementFileId.trim() || b.replacementFileId.length > 128)) return "replacement_file_id_required";
+  const binding = patchAction ? `\n${b.patchId}` : (replacementAction ? `\n${b.replacementFileId}` : "");
+  const message = `${b.challenge}\n${action}\n${b.deviceId}\n${b.licenseKey}\n${b.buildHash}${binding}`;
   let verified = false;
   try {
     const key = await crypto.subtle.importKey("raw", keyBytes, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
@@ -800,20 +920,23 @@ async function registerDevice(req, env) {
 
   const t = now();
   if (!existing) {
-    const count = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM devices WHERE license_id=? AND status='active'"
-    ).bind(license.id).first();
-    if ((count?.n || 0) >= license.max_devices) return json({ ok: false, error: "device_limit_reached" }, 403);
-    await env.DB.prepare(
-      "INSERT INTO devices(id,license_id,status,app_version,first_seen,last_seen,public_key) VALUES(?,?,'active',?,?,?,?)"
-    ).bind(b.deviceId, license.id, String(b.appVersion || "").slice(0, 40), t, t, b.publicKey).run();
+    // Enforce the cap in the INSERT statement itself. A separate COUNT then
+    // INSERT permits two concurrent registrations to both pass the old limit.
+    const inserted = await env.DB.prepare(
+      "INSERT INTO devices(id,license_id,status,app_version,first_seen,last_seen,public_key) " +
+      "SELECT ?,?,'active',?,?,?,? WHERE " +
+      "(SELECT COUNT(*) FROM devices WHERE license_id=? AND status='active') < ?"
+    ).bind(b.deviceId, license.id, String(b.appVersion || "").slice(0, 40), t, t, b.publicKey, license.id, Math.max(1, Number(license.max_devices) || 1)).run();
+    if ((inserted.meta?.changes || 0) !== 1) {
+      return json({ ok: false, error: "device_limit_reached" }, 403);
+    }
   } else {
     await env.DB.prepare(
       "UPDATE devices SET last_seen=?,app_version=?,public_key=COALESCE(public_key,?) WHERE id=? AND license_id=?"
     ).bind(t, String(b.appVersion || "").slice(0, 40), b.publicKey, b.deviceId, license.id).run();
   }
 
-  return json({ ok: true, status: "active", expiresAt: license.expires_at, label: license.label, deviceId: b.deviceId });
+  return signLicenseResponse(env, { ok: true, status: "active", expiresAt: license.expires_at, label: license.label, deviceId: b.deviceId, buildHash: String(b.buildHash || "").toLowerCase(), issuedAt: now() });
 }
 
 async function verifyDevice(req, env) {
@@ -839,7 +962,7 @@ async function verifyDevice(req, env) {
 
   await env.DB.prepare("UPDATE devices SET last_seen=?,app_version=? WHERE id=?")
     .bind(now(), String(b.appVersion || "").slice(0, 40), b.deviceId).run();
-  return json({ ok: true, status: "active", expiresAt: row.expires_at, label: row.label });
+  return signLicenseResponse(env, { ok: true, status: "active", expiresAt: row.expires_at, label: row.label, deviceId: b.deviceId, buildHash: String(b.buildHash || "").toLowerCase(), issuedAt: now() });
 }
 
 // ---------- GitHub Release Store ----------
@@ -948,9 +1071,9 @@ async function rollbackDownloadTicket(env, ticketId) {
 
 let patchManifestSigningKeyPromise;
 
-async function signPatchManifest(env, payload) {
+async function signPayload(env, payload) {
   if (typeof env.PATCH_MANIFEST_PRIVATE_KEY !== "string" || !env.PATCH_MANIFEST_PRIVATE_KEY) {
-    throw new Error("patch_manifest_signing_key_missing");
+    throw new Error("response_signing_key_missing");
   }
   if (!patchManifestSigningKeyPromise) {
     patchManifestSigningKeyPromise = crypto.subtle.importKey(
@@ -967,11 +1090,15 @@ async function signPatchManifest(env, payload) {
   const key = await patchManifestSigningKeyPromise;
   const signedPayload = encoder.encode(JSON.stringify(payload));
   const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", key, signedPayload));
-  return json({
-    ok: true,
-    signedPayload: b64url(signedPayload),
-    signature: b64url(signature)
-  });
+  return json({ ...payload, signedPayload: b64url(signedPayload), signature: b64url(signature) });
+}
+
+async function signPatchManifest(env, payload) {
+  return signPayload(env, payload);
+}
+
+async function signLicenseResponse(env, payload) {
+  return signPayload(env, payload);
 }
 
 async function listPatches(req, env) {
@@ -984,11 +1111,20 @@ async function listPatches(req, env) {
   const official = await officialBuildForHash(env, buildHash);
   if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
   const { results } = await env.DB.prepare(
-    "SELECT id,name,version,channel,target,category,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?) OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)) ORDER BY created_at DESC LIMIT 50"
+    "SELECT id,name,version,channel,target,category,min_ios_version,max_ios_version,hardware_families,size_bytes,sha256,notes,created_at FROM patches WHERE active=1 AND target=? AND channel=? AND (EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id AND t.official_ipa_id=?) OR (NOT EXISTS (SELECT 1 FROM patch_ipa_targets t WHERE t.patch_id=patches.id) AND official_ipa_id IS NULL)) ORDER BY created_at DESC LIMIT 50"
   ).bind(target, channel, official.id).all();
 
+  const manifestPatches = (results || []).map(row => {
+    let families = ["all"];
+    try {
+      const parsed = JSON.parse(row.hardware_families || '["all"]');
+      if (Array.isArray(parsed) && parsed.every(value => typeof value === "string")) families = parsed;
+    } catch {}
+    return { ...row, min_ios_version: row.min_ios_version || "16.0", max_ios_version: row.max_ios_version || null, hardware_families: families };
+  });
+
   try {
-    return await signPatchManifest(env, { ok: true, patches: results });
+    return await signPatchManifest(env, { ok: true, patches: manifestPatches });
   } catch (error) {
     console.error("patch-manifest-signing-failed", String(error));
     return json({ ok: false, error: "manifest_signing_unavailable" }, 503);
@@ -1017,8 +1153,6 @@ async function authorizeDownload(req, env) {
   const patch = await env.DB.prepare("SELECT * FROM patches WHERE id=? AND active=1").bind(b.patchId).first();
   if (!patch) return json({ ok: false, error: "patch_not_found" }, 404);
 
-  const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
-  if (challengeError) return json({ ok: false, error: challengeError }, 403);
   const official = await officialBuildForHash(env, b.buildHash);
   if (!official) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
@@ -1034,6 +1168,11 @@ async function authorizeDownload(req, env) {
   if (!assignment) {
     return json({ ok: false, error: "patch_not_for_this_ipa" }, 403);
   }
+
+  // Consume the one-time challenge only after all non-cryptographic eligibility
+  // checks pass, so a disabled or misassigned Patch does not waste a valid challenge.
+  const challengeError = await consumeAndVerifyChallenge(env, b, "patch_download", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
 
   const { ticket, expiresAt } = await mintDownloadTicket(env, b.deviceId, row.license_id, patch.id);
   return json({
@@ -1093,10 +1232,16 @@ async function downloadPatch(req, env) {
     return json({ ok: false, error: "github_download_failed", detail: String(e) }, 502);
   }
 
-  const buffer = await gh.arrayBuffer();
-  const bytes = new Uint8Array(buffer);
+  let bytes;
+  try {
+    bytes = new Uint8Array(await gh.arrayBuffer());
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("patch-download-body-read-failed", String(e?.message || e));
+    return json({ ok: false, error: "github_download_read_failed" }, 502);
+  }
 
-  if (bytes.byteLength !== patch.size_bytes) {
+  if (bytes.byteLength !== Number(patch.size_bytes)) {
     console.error("patch-size-mismatch", JSON.stringify({
       patchId: patch.id, expected: patch.size_bytes, actual: bytes.byteLength
     }));
@@ -1107,7 +1252,14 @@ async function downloadPatch(req, env) {
     }, 502);
   }
 
-  const actualHash = await sha256(bytes);
+  let actualHash;
+  try {
+    actualHash = await sha256(bytes);
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("patch-download-hash-failed", String(e?.message || e));
+    return json({ ok: false, error: "patch_integrity_check_failed" }, 502);
+  }
   if (actualHash !== patch.sha256) {
     console.error("patch-sha256-mismatch", JSON.stringify({
       patchId: patch.id, expected: patch.sha256, actual: actualHash
@@ -1137,6 +1289,139 @@ async function downloadPatch(req, env) {
 // ---------- Admin: patch manager ----------
 
 
+async function listReplacementFiles(req, env) {
+  const url = new URL(req.url);
+  const bundleId = String(url.searchParams.get('bundleId') || '').trim();
+  const buildHash = String(url.searchParams.get('buildHash') || '').toLowerCase();
+  if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ ok:false,error:'invalid_bundle_id' },400);
+  const official = await officialBuildForHash(env,buildHash);
+  if (!official) return json({ ok:false,error:'official_ipa_required' },403);
+  const { results } = await env.DB.prepare("SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,created_at FROM replacement_files WHERE active=1 AND bundle_id=? AND official_ipa_id=? ORDER BY created_at DESC LIMIT 100").bind(bundleId,official.id).all();
+  return json({ ok:true,files:results || [] });
+}
+async function authorizeReplacementDownload(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) ||
+      typeof b.replacementFileId !== "string" || !b.replacementFileId.trim() ||
+      b.replacementFileId.length > 128 || typeof b.bundleId !== "string" ||
+      !b.bundleId.trim() || b.bundleId.length > 180) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id = l.id
+    WHERE l.key_hash = ? AND d.id = ?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && Number(row.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
+
+  const official = await officialBuildForHash(env, b.buildHash);
+  if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
+  const unavailable = officialIPAModeError(official);
+  if (unavailable) return json(unavailable, 503);
+
+  const file = await env.DB.prepare(`
+    SELECT * FROM replacement_files
+    WHERE id = ? AND active = 1 AND bundle_id = ? AND official_ipa_id = ?
+  `).bind(b.replacementFileId, b.bundleId, official.id).first();
+  if (!file) return json({ ok: false, error: "replacement_file_not_found" }, 404);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "replacement_download", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  const minted = await mintDownloadTicket(env, b.deviceId, row.license_id, file.id);
+  return json({
+    ok: true,
+    ticket: minted.ticket,
+    ticketExpiresAt: minted.expiresAt,
+    file: {
+      id: file.id, name: file.name, bundleId: file.bundle_id,
+      relativePath: file.relative_path, size: file.size_bytes, sha256: file.sha256
+    }
+  });
+}
+async function authorizeReplacementApply(req, env) {
+  const b = await body(req);
+  if (!b || !validDeviceId(b.deviceId) || !validLicenseKey(b.licenseKey) ||
+      typeof b.replacementFileId !== "string" || !b.replacementFileId.trim() ||
+      b.replacementFileId.length > 128 || typeof b.bundleId !== "string" ||
+      !b.bundleId.trim() || b.bundleId.length > 180) {
+    return json({ ok: false, error: "invalid_request" }, 400);
+  }
+
+  const keyHash = await sha256(b.licenseKey);
+  const row = await env.DB.prepare(`
+    SELECT l.id AS license_id, l.status AS license_status, l.expires_at,
+           d.status AS device_status, d.public_key
+    FROM licenses l JOIN devices d ON d.license_id = l.id
+    WHERE l.key_hash = ? AND d.id = ?
+  `).bind(keyHash, b.deviceId).first();
+  if (!row) return json({ ok: false, error: "device_not_registered" }, 403);
+  if (row.license_status !== "active") return json({ ok: false, error: "license_invalid" }, 403);
+  if (row.expires_at && Number(row.expires_at) < now()) return json({ ok: false, error: "license_expired" }, 403);
+  if (row.device_status !== "active") return json({ ok: false, error: "device_blocked" }, 403);
+  if (!row.public_key) return json({ ok: false, error: "device_key_missing" }, 403);
+
+  const official = await officialBuildForHash(env, b.buildHash);
+  if (!official) return json({ ok: false, error: "official_ipa_required" }, 403);
+  const unavailable = officialIPAModeError(official);
+  if (unavailable) return json(unavailable, 503);
+
+  const file = await env.DB.prepare(`
+    SELECT id FROM replacement_files
+    WHERE id = ? AND active = 1 AND bundle_id = ? AND official_ipa_id = ?
+  `).bind(b.replacementFileId, b.bundleId, official.id).first();
+  if (!file) return json({ ok: false, error: "replacement_file_not_found" }, 403);
+
+  const challengeError = await consumeAndVerifyChallenge(env, b, "replacement_apply", row.public_key);
+  if (challengeError) return json({ ok: false, error: challengeError }, 403);
+
+  await env.DB.prepare("UPDATE devices SET last_seen=? WHERE id=?").bind(now(), b.deviceId).run();
+  return json({
+    ok: true, status: "active", action: "replacement_apply",
+    replacementFileId: file.id, expiresAt: row.expires_at
+  });
+}
+async function downloadReplacementFile(req,env) {
+  const url=new URL(req.url);
+  const ticket=req.headers.get('X-Download-Ticket') || url.searchParams.get('ticket') || '';
+  const deviceId=req.headers.get('X-Device-Id') || url.searchParams.get('deviceId') || '';
+  if(!validDeviceId(deviceId)) return json({ok:false,error:'invalid_device'},400);
+  if(typeof ticket!=='string' || ticket.length<20) return json({ok:false,error:'invalid_ticket'},400);
+  const ticketHash=await sha256(ticket);
+  const peek=await env.DB.prepare('SELECT * FROM download_tickets WHERE ticket_hash=? AND device_id=?').bind(ticketHash,deviceId).first();
+  if(!peek || peek.consumed_at || Number(peek.expires_at)<now()) return json({ok:false,error:'invalid_or_expired_ticket'},403);
+  const live=await env.DB.prepare("SELECT l.status AS license_status,l.expires_at,d.status AS device_status FROM licenses l JOIN devices d ON d.license_id=l.id WHERE l.id=? AND d.id=?").bind(peek.license_id,deviceId).first();
+  if(!live || live.license_status!=='active' || (live.expires_at && Number(live.expires_at)<now()) || live.device_status!=='active') return json({ok:false,error:'license_or_device_invalid'},403);
+  const file=await env.DB.prepare('SELECT * FROM replacement_files WHERE id=? AND active=1').bind(peek.patch_id).first();
+  if(!file) return json({ok:false,error:'replacement_file_not_found'},404);
+  if(!await consumeDownloadTicketAtomic(env,peek.id)) return json({ok:false,error:'ticket_consume_failed'},403);
+  let gh; try { gh=await ghDownloadAsset(env,file.asset_id); } catch(e) { await rollbackDownloadTicket(env,peek.id); return json({ok:false,error:'github_download_failed',detail:String(e)},502); }
+  let bytes;
+  try {
+    bytes = new Uint8Array(await gh.arrayBuffer());
+    const actualHash = await sha256(bytes);
+    if (bytes.byteLength !== Number(file.size_bytes) || actualHash !== file.sha256) {
+      await rollbackDownloadTicket(env, peek.id);
+      return json({ ok: false, error: "replacement_integrity_check_failed" }, 502);
+    }
+  } catch (e) {
+    await rollbackDownloadTicket(env, peek.id);
+    console.error("replacement-download-read-or-hash-failed", String(e?.message || e));
+    return json({ ok: false, error: "replacement_download_read_failed" }, 502);
+  }
+  await env.DB.prepare('UPDATE devices SET last_seen=? WHERE id=?').bind(now(),deviceId).run();
+  const headers=new Headers(); headers.set('content-type','application/octet-stream'); headers.set('content-length',String(bytes.byteLength));
+  headers.set('content-disposition','attachment; filename="'+String(file.asset_name).replace(/"/g,'')+'"');
+  headers.set('x-replacement-file-id',file.id); headers.set('x-replacement-sha256',file.sha256); headers.set('cache-control','no-store'); headers.set('referrer-policy','no-referrer');
+  return new Response(bytes,{status:200,headers});
+}
 async function adminGetOfficialIPA(env) {
   const { results } = await env.DB.prepare("SELECT id,file_name,info_plist_path,info_plist_sha256,build_id_sha256,info_plist_size,ipa_size,active,mode,mode_message,created_at FROM official_ipa_builds ORDER BY created_at DESC LIMIT 50").all();
   const approved = results.filter(x => Number(x.active) === 1);
@@ -1235,7 +1520,59 @@ async function adminListPatches(env) {
     FROM patches p LEFT JOIN official_ipa_builds o ON o.id=p.official_ipa_id
     ORDER BY p.created_at DESC LIMIT 200
   `).all();
-  return json({ patches: results });
+  const patches = (results || []).map(row => {
+    let families = ["all"];
+    try {
+      const parsed = JSON.parse(row.hardware_families || '["all"]');
+      if (Array.isArray(parsed) && parsed.every(value => typeof value === "string")) families = parsed;
+    } catch {}
+    return { ...row, min_ios_version: row.min_ios_version || "16.0", max_ios_version: row.max_ios_version || null, hardware_families: families };
+  });
+  return json({ patches });
+}
+
+function parsePatchIOSVersion(value) {
+  const text = String(value || "").trim();
+  if (!/^\d{1,2}\.\d{1,2}(?:\.\d{1,2})?$/.test(text)) return null;
+  return text.split(".").map(Number);
+}
+
+function comparePatchIOSVersions(left, right) {
+  for (let index = 0; index < 3; index++) {
+    const a = left[index] || 0;
+    const b = right[index] || 0;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
+function normalizePatchCompatibility(minRaw, maxRaw, familiesRaw) {
+  const minText = String(minRaw || "16.0").trim();
+  const maxText = String(maxRaw || "").trim();
+  const min = parsePatchIOSVersion(minText);
+  const max = maxText ? parsePatchIOSVersion(maxText) : null;
+  if (!min || (maxText && !max) || (max && comparePatchIOSVersions(min, max) > 0)) return null;
+
+  const raw = Array.isArray(familiesRaw) ? familiesRaw.join("|") : String(familiesRaw || "all");
+  const families = [...new Set(raw.split("|").map(value => value.trim()).filter(Boolean))];
+  if (!families.length || families.length > 24) return null;
+  const valid = families.every(value =>
+    ["all", "iphone", "ipad", "a10"].includes(value.toLowerCase()) ||
+    /^(iphone|ipad)\d{1,2},\d{1,2}$/i.test(value)
+  );
+  if (!valid || (families.some(value => value.toLowerCase() === "all") && families.length !== 1)) return null;
+  return { minIOSVersion: minText, maxIOSVersion: maxText || null, hardwareFamilies: families };
+}
+
+async function adminUpdatePatchCompatibility(req, env, patchId) {
+  const b = await body(req);
+  const compatibility = normalizePatchCompatibility(b?.minIOSVersion, b?.maxIOSVersion, b?.hardwareFamilies);
+  if (!compatibility) return json({ error: "invalid_patch_compatibility" }, 400);
+  const result = await env.DB.prepare(
+    "UPDATE patches SET min_ios_version=?,max_ios_version=?,hardware_families=? WHERE id=?"
+  ).bind(compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies), patchId).run();
+  if (Number(result?.meta?.changes || 0) !== 1) return json({ error: "patch_not_found" }, 404);
+  return json({ ok: true, patchId, ...compatibility });
 }
 
 async function adminAssignPatchToIPA(req, env, patchId) {
@@ -1261,8 +1598,14 @@ async function adminUploadPatch(req, env) {
   const notes = (url.searchParams.get("notes") || "").slice(0, 500);
   const filename = (url.searchParams.get("filename") || "").trim();
   const officialIPAId = (url.searchParams.get("officialIPAId") || "").trim();
+  const compatibility = normalizePatchCompatibility(
+    url.searchParams.get("minIOSVersion") || "16.0",
+    url.searchParams.get("maxIOSVersion") || "",
+    url.searchParams.get("hardwareFamilies") || "all"
+  );
 
   if (!name || !version) return json({ error: "name_and_version_required" }, 400);
+  if (!compatibility) return json({ error: "invalid_patch_compatibility" }, 400);
   if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
   const selectedIPA = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
   if (!selectedIPA) return json({ error: "selected_official_ipa_not_approved" }, 400);
@@ -1315,17 +1658,19 @@ async function adminUploadPatch(req, env) {
   try {
     if (existing) {
       await env.DB.prepare(
-        "UPDATE patches SET name=?,version=?,channel=?,target=?,category=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
+        "UPDATE patches SET name=?,version=?,channel=?,target=?,category=?,min_ios_version=?,max_ios_version=?,hardware_families=?,release_tag=?,asset_id=?,asset_name=?,size_bytes=?,sha256=?,notes=?,official_ipa_id=?,active=1,created_at=? WHERE id=?"
       ).bind(
-        name, version, channel, target, category, tag, asset.id, asset.name,
-        bytes.byteLength, digest, notes, officialIPAId, now(), id
+        name, version, channel, target, category,
+        compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies),
+        tag, asset.id, asset.name, bytes.byteLength, digest, notes, officialIPAId, now(), id
       ).run();
     } else {
       await env.DB.prepare(
-        "INSERT INTO patches(id,name,version,channel,target,category,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
+        "INSERT INTO patches(id,name,version,channel,target,category,min_ios_version,max_ios_version,hardware_families,release_tag,asset_id,asset_name,size_bytes,sha256,notes,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)"
       ).bind(
-        id, name, version, channel, target, category, tag, asset.id, asset.name,
-        bytes.byteLength, digest, notes, officialIPAId, now()
+        id, name, version, channel, target, category,
+        compatibility.minIOSVersion, compatibility.maxIOSVersion, JSON.stringify(compatibility.hardwareFamilies),
+        tag, asset.id, asset.name, bytes.byteLength, digest, notes, officialIPAId, now()
       ).run();
     }
   } catch (e) {
@@ -1379,14 +1724,17 @@ async function adminUploadPatch(req, env) {
     replaced: Boolean(existing),
     sha256: digest,
     size: bytes.byteLength,
-    tag
+    tag,
+    minIOSVersion: compatibility.minIOSVersion,
+    maxIOSVersion: compatibility.maxIOSVersion,
+    hardwareFamilies: compatibility.hardwareFamilies
   });
 }
 
 
 async function adminListReplacementFiles(env) {
   const { results } = await env.DB.prepare(
-    "SELECT id,name,bundle_id,relative_path,asset_name,size_bytes,sha256,active,created_at FROM replacement_files ORDER BY created_at DESC LIMIT 300"
+    "SELECT r.id,r.name,r.bundle_id,r.relative_path,r.asset_name,r.size_bytes,r.sha256,r.active,r.created_at,r.official_ipa_id,o.file_name AS official_ipa_file_name FROM replacement_files r LEFT JOIN official_ipa_builds o ON o.id=r.official_ipa_id ORDER BY r.created_at DESC LIMIT 300"
   ).all();
   return json({ ok: true, files: results || [] });
 }
@@ -1396,10 +1744,14 @@ async function adminUploadReplacementFile(req, env) {
   const name = String(url.searchParams.get("name") || "").trim().slice(0, 120);
   const bundleId = String(url.searchParams.get("bundleId") || "").trim().slice(0, 180);
   const relativePath = String(url.searchParams.get("relativePath") || "").trim().replace(/\\/g, "/");
+  const officialIPAId = String(url.searchParams.get("officialIPAId") || "").trim();
   const filenameRaw = String(url.searchParams.get("filename") || "").trim();
   const filename = filenameRaw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 180);
   if (!name) return json({ error: "name_required" }, 400);
-  if (!/^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ error: "invalid_bundle_id" }, 400);
+  if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
+  const selectedIPA = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
+  if (!selectedIPA) return json({ error: "selected_official_ipa_not_approved" }, 400);
+  if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(bundleId)) return json({ error: "invalid_bundle_id" }, 400);
   if (!relativePath || relativePath.startsWith("/") || relativePath.includes(":") ||
       relativePath.split("/").some(part => !part || part === "." || part === "..") ||
       relativePath.length > 500) return json({ error: "invalid_relative_path" }, 400);
@@ -1429,15 +1781,26 @@ async function adminUploadReplacementFile(req, env) {
 
   try {
     await env.DB.prepare(
-      "INSERT INTO replacement_files(id,name,bundle_id,relative_path,release_tag,asset_id,asset_name,size_bytes,sha256,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,1,?)"
-    ).bind(id, name, bundleId, relativePath, tag, asset.id, asset.name, bytes.byteLength, digest, now()).run();
+      "INSERT INTO replacement_files(id,name,bundle_id,relative_path,release_tag,asset_id,asset_name,size_bytes,sha256,official_ipa_id,active,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,1,?)"
+    ).bind(id, name, bundleId, relativePath, tag, asset.id, asset.name, bytes.byteLength, digest, officialIPAId, now()).run();
   } catch (e) {
     await ghDeleteAsset(env, asset.id).catch(() => {});
     await ghDeleteRelease(env, release.id).catch(() => {});
     console.error("replacement-file-db-insert-failed", String(e));
     return json({ error: "db_insert_failed", detail: String(e) }, 500);
   }
-  return json({ ok: true, id, name, bundleId, relativePath, filename: asset.name, size: bytes.byteLength, sha256: digest });
+  return json({ ok: true, id, name, bundleId, relativePath, officialIPAId, filename: asset.name, size: bytes.byteLength, sha256: digest });
+}
+
+async function adminAssignReplacementFileToIPA(req, env, id) {
+  const b = await body(req);
+  const officialIPAId = String(b?.officialIPAId || "").trim();
+  if (!officialIPAId) return json({ error: "official_ipa_selection_required" }, 400);
+  const ipa = await env.DB.prepare("SELECT id FROM official_ipa_builds WHERE id=? AND active=1").bind(officialIPAId).first();
+  if (!ipa) return json({ error: "selected_official_ipa_not_approved" }, 400);
+  const result = await env.DB.prepare("UPDATE replacement_files SET official_ipa_id=? WHERE id=?").bind(officialIPAId, id).run();
+  if ((result.meta?.changes || 0) === 0) return json({ error: "not_found" }, 404);
+  return json({ ok: true, id, officialIPAId });
 }
 
 async function adminToggleReplacementFile(req, env, id) {
@@ -1693,10 +2056,10 @@ section,.stat{background:#fff;border:1px solid #dce3ed;border-radius:16px;paddin
 .small{font-size:12px;color:#64748b;overflow-wrap:anywhere}
 input,select,button{font:inherit;padding:11px 12px;border:1px solid #cbd5e1;border-radius:10px;margin:3px;max-width:100%}
 input,select{background:#fff;color:#172033}
-button{background:rgba(255,255,255,.03);color:#fff;border:1px solid rgba(255,255,255,.12);backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:none;cursor:pointer}
+button{background:#172033;color:#fff;cursor:pointer}
 button:disabled{opacity:.5;cursor:not-allowed}
-.secondary{background:rgba(255,255,255,.02);color:#fff}
-.danger{background:rgba(159,18,57,.08)}
+.secondary{background:#fff;color:#172033}
+.danger{background:#9f1239}
 .good{color:#047857;font-weight:700}
 .bad{color:#be123c;font-weight:700}
 .row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
@@ -1728,7 +2091,89 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .tab-panel.active{display:block}
 .tab-panel>section{margin-top:12px}
 @media(max-width:650px){body{padding:10px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:13px}.item-head{display:block}}
-.theme-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.theme-grid section{margin:0 0 12px}.theme-grid label{display:block;margin:10px 0}.theme-grid label input{display:block;width:100%}.phone-frame{width:280px;max-width:100%;margin:10px auto;padding:8px;border-radius:32px;background:#111827}.phone-screen{height:520px;border-radius:25px;padding:25px 15px;color:white;background:linear-gradient(#18202c,#050505);overflow:hidden}.theme-preview-wrap{grid-column:1/-1}@media(max-width:700px){.theme-grid{grid-template-columns:1fr}.theme-preview-wrap{grid-column:auto}}
+.visual-editor-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0;padding:10px;background:#0f172a;color:#fff;border-radius:12px}.visual-editor-tools button{margin:0}.visual-editor-tools .hint{font-size:12px;opacity:.8;flex:1;min-width:160px}.phone-frame{width:min(360px,100%);padding:9px;border:2px solid #334155;box-shadow:0 12px 34px #0f172a30}.phone-screen{height: min(680px,75vh);min-height:500px;touch-action:pan-y}.phone-screen [data-visual-key]{position:relative;cursor:grab;outline:1px dashed transparent;outline-offset:2px;touch-action:pan-y}.phone-screen [data-visual-key].visual-selected{outline:2px solid #38bdf8!important;outline-offset:2px;z-index:8}.phone-screen [data-visual-key]:active{cursor:grabbing}#themePreviewSection .phone-frame{width:min(390px,100%);padding:9px;border:2px solid #334155;box-shadow:0 12px 34px #0f172a30}#themePreviewSection .phone-screen{height:min(690px,70vh);min-height:510px;touch-action:pan-y}#visualSelection{font-size:12px;font-weight:700;color:#0369a1;margin:6px 0}@media(max-width:700px){body{padding:8px}.tab-nav{grid-template-columns:repeat(2,minmax(0,1fr));position:sticky;top:0;z-index:20;background:#eef2f7;padding:5px 0}.tab-btn{font-size:13px;padding:11px 5px}.theme-grid{display:flex;flex-direction:column}.theme-preview-wrap{order:-1}.phone-frame{width:min(390px,100%)}.phone-screen{height: min(690px,70vh);min-height:510px}.visual-editor-tools{position:sticky;top:48px;z-index:12}}.theme-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.theme-grid section{margin:0 0 12px}.theme-grid label{display:block;margin:10px 0}.theme-grid label input{display:block;width:100%}.phone-frame{width:280px;max-width:100%;margin:10px auto;padding:8px;border-radius:32px;background:#111827}.phone-screen{height:520px;border-radius:25px;padding:25px 15px;color:white;background:linear-gradient(#18202c,#050505);overflow:hidden}.theme-preview-wrap{grid-column:1/-1}@media(max-width:700px){.theme-grid{grid-template-columns:1fr}.theme-preview-wrap{grid-column:auto}}
+
+/* Visual Builder workspace refresh */
+.tab-nav{display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;padding:8px 2px;margin:12px 0;background:transparent}
+.tab-nav::-webkit-scrollbar{display:none}
+.tab-btn{flex:0 0 auto;white-space:nowrap;min-width:max-content;padding:12px 16px;border-radius:13px}
+#tab-theme>section:first-child{background:linear-gradient(135deg,#111827,#26344d);color:#f8fafc;border:0;padding:20px}
+#tab-theme>section:first-child .small{color:#cbd5e1}
+#tab-theme>section:first-child .row{gap:10px}
+#tab-theme>section:first-child button{border-radius:12px;padding:12px 18px;background:#38bdf8;color:#082f49;font-weight:800}
+#tab-theme>section:first-child button.secondary{background:#334155;color:#fff}
+.theme-grid{display:grid;grid-template-columns:minmax(260px,.82fr) minmax(340px,1.18fr);gap:16px;align-items:start}
+#themeDesignPanel,#themeStylePanel{min-width:0;border-radius:18px;padding:18px;background:#fff;border:1px solid #dbe3ef;box-shadow:0 8px 26px #0f172a0a}
+#themeDesignPanel h3,#themeStylePanel h3{font-size:15px;color:#0f172a}
+#themeComponents{display:grid;gap:8px}
+#themeComponents button{width:100%;text-align:left;border-radius:12px;background:#f8fafc;color:#172033;border:1px solid #dbe3ef;padding:13px}
+#themeComponents button.active{background:#e0f2fe;border-color:#0284c7;color:#075985}
+.theme-preview-wrap{grid-column:1/-1;background:#e9eef6!important;border:1px solid #d6deea!important;border-radius:20px!important;padding:18px!important}
+.theme-preview-wrap>h3{font-size:17px;color:#172033}
+.visual-editor-tools{background:#172033;border-radius:14px;padding:12px}
+.visual-editor-tools .hint{font-size:13px;line-height:1.4}
+#visualSelection{background:#e0f2fe;border:1px solid #bae6fd;border-radius:10px;padding:10px;color:#075985}
+#themePreviewSection .phone-frame{width:min(430px,100%);margin:14px auto;padding:10px;border-radius:42px;background:#111827;border:3px solid #475569;box-shadow:0 22px 60px #0f172a35}
+#themePreviewSection .phone-screen{height:760px;min-height:620px;max-height:78vh;border-radius:32px;padding:18px 14px;overflow:hidden;background:#050505}
+#themePreviewContent>div:first-child button{border-radius:12px!important;padding:10px 3px!important;font-size:12px;font-weight:700}
+#previewPageBody [data-visual-key]{transition:outline-color .12s ease,box-shadow .12s ease}
+#previewPageBody [data-visual-key].visual-selected{outline:2px solid #38bdf8!important;box-shadow:0 0 0 4px #38bdf833;z-index:9}
+#visualInspector{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px;padding:12px;background:#fff;border:1px solid #dbe3ef;border-radius:14px}
+#visualInspector label{font-size:11px;color:#64748b;font-weight:700;margin:0}
+#visualInspector input{width:100%;margin:5px 0 0;padding:9px}
+#visualInspector button{grid-column:1/-1;margin:0}
+@media(max-width:700px){
+ body{padding:8px}
+ .tab-nav{position:static;top:auto;z-index:auto;display:flex;flex-wrap:nowrap;gap:7px;margin:8px -8px 12px;padding:8px;overflow-x:auto;background:#eef2f7}
+ .tab-btn{flex:0 0 auto;font-size:13px;padding:11px 13px}
+ .theme-grid{display:flex;flex-direction:column;gap:12px}
+ #themeDesignPanel,#themeStylePanel{width:100%;padding:14px}
+ .theme-preview-wrap{order:-1;width:100%;padding:12px!important}
+ #themePreviewSection .phone-frame{width:min(100%,410px);padding:8px;border-radius:34px}
+ #themePreviewSection .phone-screen{height:min(740px,76vh);min-height:560px;max-height:none;border-radius:27px;padding:14px 11px}
+ #visualInspector{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .visual-editor-tools{position:static}
+ #tab-theme>section:first-child{padding:16px}
+}
+
+/* Match the real IpaProxy SwiftUI shell */
+.device-page-switch{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:12px auto;max-width:460px}
+.device-page-switch button{flex:1;min-width:95px;border-radius:12px;padding:10px 7px;font-size:12px;font-weight:800}
+#themePreviewSection .phone-frame{width:min(410px,100%);margin:12px auto;padding:9px;border-radius:48px;background:#111827;border:3px solid #475569;box-shadow:0 22px 65px #0f172a40}
+#themePreviewSection .phone-screen{height:780px;min-height:640px;max-height:80vh;border-radius:37px;padding:0 15px 8px;overflow:hidden;background:#000;display:flex;flex-direction:column}
+.device-statusbar{height:28px;flex:0 0 28px;display:flex;align-items:center;justify-content:space-between;color:#fff;font:700 10px -apple-system,BlinkMacSystemFont,sans-serif;padding:0 8px;letter-spacing:.2px}
+#themePreviewContent{min-height:0}
+#previewPageBody{padding-top:12px;min-height:0;overflow:hidden!important}
+#previewTabs{height:54px;flex:0 0 54px;display:flex;align-items:center;justify-content:space-around;border-top:1px solid #ffffff30;padding:4px 0!important;background:#000;color:#fff}
+#previewTabs button{flex:1;height:100%;background:transparent!important;border:0!important;color:#aeb4c0!important;padding:3px 0!important;margin:0!important;font-size:9px!important;font-weight:600!important;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px}
+#previewTabs button.active{color:#fff!important}
+#previewTabs button .nav-icon{font-size:15px;line-height:16px}
+#previewPageBody [data-visual-key]{transform-origin:top left}
+#previewPageBody>div:first-child{font-size:25px!important;letter-spacing:3px!important}
+@media(max-width:700px){
+ #themePreviewSection .phone-frame{width:min(100%,390px);border-radius:39px;padding:7px}
+ #themePreviewSection .phone-screen{height:min(760px,75vh);min-height:570px;max-height:none;border-radius:31px;padding:0 12px 7px}
+ .device-page-switch{width:100%}
+}
+
+.studio-builder{background:#111827!important;color:#f8fafc!important;border:1px solid #334155!important;border-radius:18px!important;padding:16px!important;margin:12px 0!important}
+.studio-builder h3{color:#fff!important;margin:0 0 6px}
+.studio-builder p{color:#cbd5e1!important;margin:4px 0 12px}
+.studio-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.studio-head button{background:#38bdf8;color:#082f49;font-weight:800}
+.studio-addbar{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+.studio-addbar button{font-size:12px;padding:9px 10px}
+.studio-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:12px}
+.studio-columns>div{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:12px;min-width:0}
+#studioLayers{display:grid;gap:6px;margin-top:8px}
+#studioLayers button{width:100%;text-align:left;background:#334155;color:#fff;border:1px solid #475569;padding:10px;border-radius:9px}
+#studioLayers button.active{background:#075985;border-color:#38bdf8}
+#studioInspector label{display:block;color:#cbd5e1;font-size:12px;margin:8px 0}
+#studioInspector input,#studioInspector select{display:block;width:100%;margin:4px 0;background:#fff;color:#111827}
+#studioInspector button{margin-top:8px}
+.studio-canvas-item{position:relative;display:block;box-sizing:border-box;margin:8px 0;padding:10px;border:1px dashed #38bdf8;border-radius:10px;cursor:pointer}
+.studio-canvas-item.studio-active{outline:2px solid #38bdf8;outline-offset:2px}
+@media(max-width:700px){.studio-columns{grid-template-columns:1fr}.studio-head button{width:100%}}
 </style>
 </head>
 <body>
@@ -1750,6 +2195,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')">📦 Upload Patch</button>
   <button class="tab-btn" id="tabBtn-ipa" onclick="showTab('ipa')">🛡️ IPA chính thức</button>
 <button class="tab-btn" id="tabBtn-theme" onclick="showTab('theme')">🎨 Quản lý giao diện</button>
+  <button class="tab-btn" id="tabBtn-loadui" onclick="showTab('loadui')">🖼️ Giao diện Load</button>
+  <button class="tab-btn" id="tabBtn-keyui" onclick="showTab('keyui')">🔑 Giao diện Key</button>
 </nav>
 
 <div id="tab-system" class="tab-panel active">
@@ -1840,10 +2287,15 @@ button:disabled{opacity:.5;cursor:not-allowed}
     <input id="pNotes" placeholder="Ghi chú" style="flex:2;min-width:160px">
   </div>
   <div class="row">
+    <input id="pMinIOS" value="16.0" placeholder="iOS tối thiểu (vd 16.0)" style="width:190px">
+    <input id="pMaxIOS" placeholder="iOS tối đa (để trống = không giới hạn)" style="width:260px">
+    <input id="pHardwareFamilies" value="all" placeholder="all | iphone | ipad | iPhone13,4" style="flex:2;min-width:240px">
+  </div>
+  <div class="row">
     <input id="pFile" type="file" accept=".3105,.3106">
     <button onclick="uploadPatch()">Upload lên GitHub</button>
   </div>
-  <div class="small">Chọn IPA đã duyệt mà Patch này được phép hoạt động. Giới hạn file: 95 MB (giới hạn body của Cloudflare Workers).</div>
+  <div class="small">Tương thích: iOS tối thiểu/tối đa và nhóm phần cứng. Nhập all, iphone, ipad, a10 hoặc mã máy chính xác như iPhone13,4; nhiều giá trị phân cách bằng dấu |. Giới hạn file: 95 MB.</div>
   <h3>Chọn Patch đã upload để gán sang IPA khác</h3>
   <div class="row"><select id="pReuseIPA" style="flex:2;min-width:220px"><option value="">Chọn IPA đích</option></select><button onclick="setAllReusePatches(true)" class="secondary">Chọn tất cả</button><button onclick="setAllReusePatches(false)" class="secondary">Bỏ chọn</button><button onclick="assignExistingPatch()">Gán Patch đã chọn</button></div>
   <div class="small">Đánh dấu từng Patch muốn dùng trên IPA đích. Có thể chọn nhiều Patch; file GitHub được dùng lại, không upload lại.</div>
@@ -1863,6 +2315,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
   </div>
   <div class="row">
     <input id="rPath" placeholder="Đường dẫn trong .app (vd: Data/globalgamemanagers.assets)" style="flex:2;min-width:260px">
+    <select id="rOfficialIPA" style="min-width:220px"><option value="">Chọn IPA áp dụng</option></select>
     <input id="rFile" type="file">
     <button onclick="uploadReplacementFile()">Upload File thay thế</button>
   </div>
@@ -1874,7 +2327,76 @@ button:disabled{opacity:.5;cursor:not-allowed}
 
 </div>
 
-<div id="tab-theme" class="tab-panel"><section><h2>Trình thiết kế giao diện App</h2><p class="small">Các thông số nền, màu chủ đạo, độ tối và độ trong suốt thẻ áp dụng đồng thời cho Trang chủ và màn hình Patch. Xem trước cả hai màn hình trước khi xuất bản.</p><div class="row"><button onclick="setThemeEditorMode('design')">Kéo thả</button><button class="secondary" onclick="setThemeEditorMode('style')">Tùy chỉnh</button></div></section><div class="theme-grid"><section id="themeDesignPanel"><h3>Thành phần – kéo để sắp xếp</h3><div id="themeComponents"></div></section><section id="themeStylePanel"><h3>Vị trí & kích thước theo màn hình</h3><p class="small">Giá trị X/Y tính bằng điểm iPhone; Scale là tỷ lệ; Width là chiều rộng tối đa (0 = tự động). Thay đổi được áp dụng khi App đồng bộ cấu hình.</p><div id="screenLayoutControls" class="theme-grid"></div><h3>Thông số</h3><label>Tiêu đề<input id="themeTitle" oninput="previewTheme()"></label><label>Mô tả<input id="themeSubtitle" oninput="previewTheme()"></label><h3>Hình nền từng trang</h3><p class="small">Mỗi trang có URL riêng hoặc tải file trực tiếp. Hỗ trợ JPG, PNG, WebP và MP4 (H.264), tối đa 90 MB mỗi file.</p><div class="theme-background-editor"><h3>Trang chủ</h3><label>Loại nền<select id="homeBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="homeBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="homeBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('home')">Tải file lên</button><span id="homeUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang chức năng</h3><label>Loại nền<select id="featuresBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="featuresBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="featuresBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('features')">Tải file lên</button><span id="featuresUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang cài đặt</h3><label>Loại nền<select id="settingsBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="settingsBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="settingsBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('settings')">Tải file lên</button><span id="settingsUploadStatus" class="small"></span></div><p class="small">Video tự chạy, tắt tiếng và lặp lại. iPhone có thể không tự phát khi chế độ tiết kiệm pin đang bật.</p><h3>Thông báo từ xa trong ứng dụng</h3><label><input id="themeAnnouncementEnabled" type="checkbox"> Hiện thông báo</label><label>Nội dung thông báo<input id="themeAnnouncement" maxlength="240" placeholder="Thông báo sẽ cập nhật tới app mà không cần build IPA"></label><p class="small">Chỉ thay đổi nội dung/hiển thị thông báo; xuất bản để áp dụng ngay khi app đồng bộ.</p><h3>Nhạc nền ứng dụng</h3><label><input id="themeMusicEnabled" type="checkbox" checked> Bật nhạc nền</label><label>Âm lượng nhạc <span id="themeMusicVolumeValue">50%</span><input id="themeMusicVolume" type="range" min="0" max="100" step="1" value="50" oninput="document.getElementById('themeMusicVolumeValue').textContent=this.value+'%'"></label><label>URL nhạc MP3 HTTPS<input id="themeMusicURL" type="url" placeholder="Dán link MP3 HTTPS"></label><label>Tải file nhạc MP3<input id="musicBackgroundFile" type="file" accept="audio/mpeg,.mp3"></label><button type="button" class="secondary" onclick="uploadThemeBackground('music')">Tải nhạc lên</button><span id="musicUploadStatus" class="small"></span><p class="small">Nhạc nền phát lặp lại. Hỗ trợ MP3, tối đa 90 MB. Xuất bản để áp dụng cho app.</p><label>Màu chủ đạo<input id="themeAccent" type="color" oninput="previewTheme()"></label><label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><h3>Màu công tắc Chams · ĐỊNH VỊ</h3><label>Màu nền khi tắt<input id="themeChamsOffTrackColor" type="color" oninput="previewTheme()"></label><p class="small">Chỉ đổi màu nền công tắc Chams khi đang tắt; không ảnh hưởng trạng thái bật hoặc công tắc khác.</p><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label><label>Tên tiêu đề màn hình Patch<input id="themePatchTitle" oninput="previewTheme()"></label><h3>Ghi chú hướng dẫn dưới danh mục Patch</h3><label>Dòng nhỏ dưới AIM<textarea id="themePatchAimNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn cài đặt và sử dụng AIM"></textarea></label><label>Dòng nhỏ dưới MOD<textarea id="themePatchModNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Ghi chú các bản MOD và cách bật"></textarea></label><label>Dòng nhỏ dưới ĐỊNH VỊ<textarea id="themePatchLocationNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn sử dụng tính năng định vị"></textarea></label><h3>Đổi tên Patch hiển thị</h3><p class="small">Tên mới chỉ áp dụng trong App, không đổi file gốc.</p><div id="themePatchNames" class="small">Đang tải...</div></section><section class="theme-preview-wrap"><h3>Xem trước iPhone</h3><div class="phone-frame"><div id="themePreview" class="phone-screen" style="position:relative"><video id="themePreviewVideo" class="hidden" muted autoplay loop playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none"></video><div style="position:relative;z-index:1"><h2 id="previewTitle">TIENDAT</h2><p id="previewSubtitle">PATCH CONTROL CENTER</p><div id="previewCards" style="padding:10px;border-radius:12px;background:rgba(255,255,255,.1)">DEVICE STATUS<br><br>LAUNCH GAME<br><br>Clean Cache &amp; Temp</div><div id="previewPatch" style="margin-top:12px;padding:10px;border:1px solid #fff;border-radius:12px;background:rgba(255,255,255,.1);text-align:left"><b>PATCH · AIM</b><div style="margin-top:8px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">AIM CONFIG <span style="float:right">●</span></div><div style="margin-top:6px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">MOD PATCH <span style="float:right">●</span></div><div style="margin-top:6px;padding:10px;border-radius:9px;background:rgba(255,255,255,.1)">CHAMS · ĐỊNH VỊ <span data-chams-preview style="float:right;display:inline-block;width:28px;height:14px;border-radius:10px;background:#fff"></span></div></div><footer id="previewTabs">Trang chủ　 Tính năng　 Cài đặt</footer></div></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span><h3>Lịch sử cấu hình · tối đa 30 phiên bản</h3><p class="small">Rollback sẽ tạo phiên bản mới từ cấu hình cũ, không xóa lịch sử.</p><button class="secondary" onclick="loadThemeHistory()">Làm mới lịch sử</button><div id="themeHistory" class="small">Chưa tải lịch sử.</div></section></div>
+<div id="tab-theme" class="tab-panel"><section><h2>Trình thiết kế giao diện App</h2><p class="small">Chỉnh màu sắc, hình nền, khung thẻ, nút, viền, khoảng cách và hiệu ứng cho cả 3 tab Trang chủ, Tính năng, Cài đặt. Xem trước và bấm thử luồng trong từng tab trước khi xuất bản.</p><div class="row"><button onclick="setThemeEditorMode('design')">Kéo thả</button><button class="secondary" onclick="setThemeEditorMode('style')">Tùy chỉnh</button></div></section><div class="theme-grid"><section id="themeDesignPanel"><h3>Thành phần – kéo để sắp xếp</h3><div id="themeComponents"></div></section><section id="themeStylePanel"><h3>Vị trí & kích thước theo màn hình</h3><p class="small">X/Y tính bằng điểm iPhone; tỷ lệ theo phần trăm; chiều rộng tối đa (0 = tự động). Điều chỉnh độc lập cho từng trang.</p><div id="screenLayoutControls" class="theme-grid"></div><button type="button" class="secondary" onclick="resetScreenLayouts()">Khôi phục vị trí mặc định</button><h3>Vị trí từng thành phần</h3><p class="small">Mỗi thành phần có X/Y, tỷ lệ và chiều rộng riêng. Để mặc định 0/0/100/0 nếu không muốn thay đổi.</p><div id="componentLayoutControls" class="theme-grid"></div><button type="button" class="secondary" onclick="resetComponentLayouts()">Khôi phục vị trí thành phần</button><h3>Thông số</h3><label>Tiêu đề<input id="themeTitle" oninput="previewTheme()"></label><label>Mô tả<input id="themeSubtitle" oninput="previewTheme()"></label><h3>Hình nền từng trang</h3><p class="small">Mỗi trang có URL riêng hoặc tải file trực tiếp. Hỗ trợ JPG, PNG, WebP và MP4 (H.264), tối đa 90 MB mỗi file.</p><div class="theme-background-editor"><h3>Trang chủ</h3><label>Loại nền<select id="homeBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="homeBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="homeBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('home')">Tải file lên</button><span id="homeUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang chức năng</h3><label>Loại nền<select id="featuresBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="featuresBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="featuresBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('features')">Tải file lên</button><span id="featuresUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang cài đặt</h3><label>Loại nền<select id="settingsBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="settingsBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="settingsBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('settings')">Tải file lên</button><span id="settingsUploadStatus" class="small"></span></div><p class="small">Video tự chạy, tắt tiếng và lặp lại. iPhone có thể không tự phát khi chế độ tiết kiệm pin đang bật.</p><h3>Thông báo từ xa trong ứng dụng</h3><label><input id="themeAnnouncementEnabled" type="checkbox"> Hiện thông báo</label><label>Nội dung thông báo<input id="themeAnnouncement" maxlength="240" placeholder="Thông báo sẽ cập nhật tới app mà không cần build IPA"></label><p class="small">Chỉ thay đổi nội dung/hiển thị thông báo; xuất bản để áp dụng ngay khi app đồng bộ.</p><h3>Điều khiển thành phần trong App</h3><div class="theme-background-editor"><label><input id="themeShowDeviceStatus" type="checkbox" checked> Hiện trạng thái thiết bị</label><label><input id="themeShowLaunchGame" type="checkbox" checked> Hiện khu vực mở game</label><label><input id="themeShowCleaner" type="checkbox" checked> Hiện nút dọn dẹp</label><label><input id="themeShowSystemFooter" type="checkbox" checked> Hiện trạng thái hệ thống và thông tin nhà phát triển</label><label><input id="themeShowGameCard" type="checkbox" checked> Hiện thẻ Free Fire VN trong Tính năng</label><label><input id="themeShowAimCategory" type="checkbox" checked> Hiện danh mục AIM</label><label><input id="themeShowModCategory" type="checkbox" checked> Hiện danh mục MOD</label><label><input id="themeShowLocationCategory" type="checkbox" checked> Hiện danh mục ĐỊNH VỊ</label><label>Tên game hiển thị<input id="themeGameTitle" maxlength="40" value="Free Fire VN"></label><label>Bundle ID hiển thị<input id="themeGameBundleLabel" maxlength="100" value="com.garena.ffvn"></label><label>URL Scheme mở game<input id="themeGameURLScheme" maxlength="64" value="freefirevn" placeholder="freefirevn"><span class="small">Ví dụ freefirevn — đây là scheme mở game, không phải Bundle ID.</span></label></div><h3>Nhạc nền ứng dụng</h3><label><input id="themeMusicEnabled" type="checkbox" checked> Bật nhạc nền</label><label>Âm lượng nhạc <span id="themeMusicVolumeValue">50%</span><input id="themeMusicVolume" type="range" min="0" max="100" step="1" value="50" oninput="document.getElementById('themeMusicVolumeValue').textContent=this.value+'%'"></label><label>URL nhạc MP3 HTTPS<input id="themeMusicURL" type="url" placeholder="Dán link MP3 HTTPS"></label><label>Tải file nhạc MP3<input id="musicBackgroundFile" type="file" accept="audio/mpeg,.mp3"></label><button type="button" class="secondary" onclick="uploadThemeBackground('music')">Tải nhạc lên</button><span id="musicUploadStatus" class="small"></span><p class="small">Nhạc nền phát lặp lại. Hỗ trợ MP3, tối đa 90 MB. Xuất bản để áp dụng cho app.</p><label>Màu chủ đạo<input id="themeAccent" type="color" oninput="previewTheme()"></label>
+<label>Màu nền thẻ<input id="themeCardColor" type="color" value="#ffffff" oninput="previewTheme()"></label>
+<label>Màu viền thẻ<input id="themeCardBorderColor" type="color" value="#ffffff" oninput="previewTheme()"></label>
+<label>Màu chữ chính<input id="themePrimaryTextColor" type="color" value="#ffffff" oninput="previewTheme()"></label>
+<label>Màu chữ phụ<input id="themeSecondaryTextColor" type="color" value="#b3b3b3" oninput="previewTheme()"></label>
+<label>Màu thanh Patch khi tắt<input id="themePatchOffTrackColor" type="color" value="#ffffff" oninput="previewTheme()"></label>
+<label>Màu núm Patch khi tắt<input id="themePatchOffKnobColor" type="color" value="#ffffff" oninput="previewTheme()"></label>
+<label>Màu thanh Patch khi bật<input id="themePatchOnTrackColor" type="color" value="#ffffff" oninput="previewTheme()"></label>
+<label>Màu núm Patch khi bật<input id="themePatchOnKnobColor" type="color" value="#000000" oninput="previewTheme()"></label>
+<label>Bo góc thẻ <span id="themeCardRadiusValue">16 px</span><input id="themeCardCornerRadius" type="range" min="0" max="36" step="1" value="16" oninput="document.getElementById('themeCardRadiusValue').textContent=this.value+' px';previewTheme()"></label>
+<label>Độ dày viền <span id="themeBorderWidthValue">0.7 px</span><input id="themeCardBorderWidth" type="range" min="0" max="6" step="0.1" value="0.7" oninput="document.getElementById('themeBorderWidthValue').textContent=this.value+' px';previewTheme()"></label>
+<label>Chiều rộng nút Patch <span id="themeSwitchWidthValue">50 px</span><input id="themePatchSwitchWidth" type="range" min="42" max="90" step="1" value="50" oninput="document.getElementById('themeSwitchWidthValue').textContent=this.value+' px';previewTheme()"></label>
+<label>Chiều cao nút Patch <span id="themeSwitchHeightValue">30 px</span><input id="themePatchSwitchHeight" type="range" min="24" max="48" step="1" value="30" oninput="document.getElementById('themeSwitchHeightValue').textContent=this.value+' px';previewTheme()"></label><h3>Tùy chỉnh toàn bộ màu giao diện</h3>
+<label>Màu nền dự phòng<input id="themeBackgroundColor" type="color" value="#000000" oninput="previewTheme()"></label>
+<label>Màu phủ lên ảnh nền<input id="themeBackgroundOverlayColor" type="color" value="#000000" oninput="previewTheme()"></label>
+<label>Màu nút hành động<input id="themeButtonColor" type="color" value="#22c55e" oninput="previewTheme()"></label>
+<label>Màu chữ trên nút<input id="themeButtonTextColor" type="color" value="#000000" oninput="previewTheme()"></label>
+<label>Màu biểu tượng<input id="themeIconColor" type="color" value="#ffffff" oninput="previewTheme()"></label>
+<label>Màu thanh tab dưới<input id="themeTabBarColor" type="color" value="#000000" oninput="previewTheme()"></label>
+<label>Màu đường viền thanh tab<input id="themeTabBarBorderColor" type="color" value="#333333" oninput="previewTheme()"></label>
+<label>Kiểu khung thẻ<select id="themeCardShape" onchange="previewTheme()"><option value="rounded">Bo góc</option><option value="square">Vuông</option><option value="capsule">Viên thuốc</option></select></label>
+<label>Bo góc nút <span id="themeButtonRadiusValue">16 px</span><input id="themeButtonCornerRadius" type="range" min="0" max="48" step="1" value="16" oninput="document.getElementById('themeButtonRadiusValue').textContent=this.value+' px';previewTheme()"></label>
+<label>Khoảng cách giữa các khối <span id="themeSectionSpacingValue">18 px</span><input id="themeSectionSpacing" type="range" min="4" max="40" step="1" value="18" oninput="document.getElementById('themeSectionSpacingValue').textContent=this.value+' px';previewTheme()"></label>
+<label>Độ đổ bóng thẻ <span id="themeShadowRadiusValue">0 px</span><input id="themeCardShadowRadius" type="range" min="0" max="30" step="1" value="0" oninput="document.getElementById('themeShadowRadiusValue').textContent=this.value+' px';previewTheme()"></label>
+<label>Màu đổ bóng<input id="themeCardShadowColor" type="color" value="#000000" oninput="previewTheme()"></label>
+<label>Đệm bên trong thẻ <span id="themeCardPaddingValue">16 px</span><input id="themeCardPadding" type="range" min="4" max="32" step="1" value="16" oninput="document.getElementById('themeCardPaddingValue').textContent=this.value+' px';previewTheme()"></label>
+<label>Độ tối nền<input id="themeOverlay" type="range" min="0" max="0.9" step="0.05" oninput="previewTheme()"></label><label>Độ trong suốt thẻ<input id="themeCardOpacity" type="range" min="0.05" max="0.5" step="0.05" oninput="previewTheme()"></label><label>Tab Trang chủ<input id="themeTabHome" oninput="previewTheme()"></label><label>Tab Tính năng<input id="themeTabFeatures" oninput="previewTheme()"></label><label>Tab Cài đặt<input id="themeTabSettings" oninput="previewTheme()"></label><label>Tên tiêu đề màn hình Patch<input id="themePatchTitle" oninput="previewTheme()"></label><h3>Ghi chú hướng dẫn dưới danh mục Patch</h3><label>Dòng nhỏ dưới AIM<textarea id="themePatchAimNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn cài đặt và sử dụng AIM"></textarea></label><label>Dòng nhỏ dưới MOD<textarea id="themePatchModNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Ghi chú các bản MOD và cách bật"></textarea></label><label>Dòng nhỏ dưới ĐỊNH VỊ<textarea id="themePatchLocationNote" rows="2" maxlength="100" oninput="previewTheme()" placeholder="Ví dụ: Hướng dẫn sử dụng tính năng định vị"></textarea></label><h3>Đổi tên Patch hiển thị</h3><p class="small">Tên mới chỉ áp dụng trong App, không đổi file gốc.</p><div id="themePatchNames" class="small">Đang tải...</div></section><section class="theme-preview-wrap" id="themePreviewSection"><h3>Xem trước iPhone · Chạm để chọn và kéo thành phần</h3><div class="visual-editor-tools"><span class="hint">Chạm vào thẻ/nút trong màn hình iPhone để chọn, sau đó kéo để đổi vị trí.</span><button type="button" class="secondary" onclick="resetVisualSelection()">Đặt lại vị trí</button></div><div id="visualSelection">Chưa chọn thành phần</div><div id="visualInspector"><label>X<input type="number" data-visual-field="x" value="0"></label><label>Y<input type="number" data-visual-field="y" value="0"></label><label>Tỷ lệ %<input type="number" data-visual-field="scale" min="50" max="150" value="100"></label><label>Rộng<input type="number" data-visual-field="width" min="0" value="0"></label><button type="button" class="secondary" onclick="applyVisualInspector()">Áp dụng thuộc tính</button></div><div class="device-page-switch"><button type="button" class="secondary" onclick="setThemePreviewPage(0)">⌂ Trang chủ</button><button type="button" class="secondary" onclick="setThemePreviewPage(1)">▦ Tính năng</button><button type="button" class="secondary" onclick="setThemePreviewPage(2)">⚙ Cài đặt</button><button type="button" class="secondary" onclick="setThemePreviewPage(3)">ⓘ Info</button></div><h3>Thông tin trang Info trong ứng dụng</h3><label>Tiêu đề Info<input id="infoTitle" maxlength="80" value="Giới thiệu ứng dụng"></label><label>Mô tả<textarea id="infoDescription" rows="3" maxlength="500">Thông tin và hỗ trợ ứng dụng</textarea></label><label>Phiên bản hiển thị<input id="infoVersion" maxlength="40" placeholder="Ví dụ: 3.2.8"></label><label>Nhà phát triển<input id="infoDeveloper" maxlength="80" value="TienDat"></label><label>Nhãn nút liên hệ<input id="infoContactLabel" maxlength="80" value="LIÊN HỆ ZALO ADMIN"></label><label>Liên kết liên hệ HTTPS<input id="infoContactURL" type="url" placeholder="https://..."></label><section id="studioBuilderPanel" class="studio-builder">
+ <div class="studio-head"><div><h3>Visual Studio · Thiết kế màn hình</h3><p>Thêm màn hình và thành phần vào bản thiết kế. Chọn một thành phần để sửa nội dung và kiểu dáng.</p></div><button type="button" onclick="studioAddScreen()">＋ Màn hình</button></div>
+ <div class="studio-addbar">
+  <button type="button" class="secondary" onclick="studioAddElement('text')">＋ Văn bản</button>
+  <button type="button" class="secondary" onclick="studioAddElement('button')">＋ Nút</button>
+  <button type="button" class="secondary" onclick="studioAddElement('card')">＋ Thẻ</button>
+  <button type="button" class="secondary" onclick="studioAddElement('image')">＋ Ảnh URL</button>
+  <button type="button" class="secondary" onclick="studioAddElement('spacer')">＋ Khoảng trống</button>
+  <button type="button" class="secondary" onclick="studioExportJSON()">⇩ Xuất JSON</button>
+  <button type="button" class="secondary" onclick="document.getElementById('studioImportFile').click()">⇧ Nhập JSON</button>
+  <input id="studioImportFile" class="hidden" type="file" accept=".json,application/json" onchange="studioImportJSON(this)">
+ </div>
+ <div class="studio-columns">
+  <div><b>Màn hình & lớp</b><div id="studioLayers"></div><div class="studio-screen-actions"><button type="button" class="secondary" onclick="studioRenameScreen()">Đổi tên màn hình</button><button type="button" class="danger" onclick="studioDeleteScreen()">Xóa màn hình</button></div><p class="small">Chọn màn hình ở danh sách để chỉnh sửa. Màn hình mới sẽ xuất hiện thành tab riêng trong app.</p></div>
+  <div><b>Thuộc tính thành phần</b><div id="studioInspector"><p class="small">Chọn thành phần vừa thêm để chỉnh sửa.</p></div></div>
+ </div>
+ <p class="small">Bản thiết kế này được lưu cùng cấu hình giao diện. Để các màn hình/thành phần mới xuất hiện trong IPA, cần tích hợp bộ đọc thiết kế tương ứng vào SwiftUI app.</p>
+</section>
+<div class="phone-frame"><div id="themePreview" class="phone-screen" style="position:relative"><video id="themePreviewVideo" class="hidden" muted autoplay loop playsinline style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;pointer-events:none"></video><div class="device-statusbar"><span>9:41</span><span>●  Wi-Fi  ▰</span></div><div id="themePreviewContent" style="position:relative;z-index:1;height:calc(100% - 24px);display:flex;flex-direction:column"><div id="previewPageBody" style="flex:1;overflow:hidden;text-align:left"></div><footer id="previewTabs" aria-label="App navigation"></footer></div></div></div></section></div><section><button class="secondary" onclick="loadTheme()">Tải lại</button><button class="secondary" onclick="saveTheme(false)">Lưu bản nháp</button><button onclick="saveTheme(true)">Xuất bản</button><span id="themeStatus" class="small"></span><h3>Lịch sử cấu hình · tối đa 30 phiên bản</h3><p class="small">Rollback sẽ tạo phiên bản mới từ cấu hình cũ, không xóa lịch sử.</p><button class="secondary" onclick="loadThemeHistory()">Làm mới lịch sử</button><div id="themeHistory" class="small">Chưa tải lịch sử.</div></section></div>
+<div id="tab-loadui" class="tab-panel">
+<section>
+  <div class="row spread"><h2>Quản lý giao diện Load</h2><button class="secondary" onclick="loadLicenseUIConfig()">Tải cấu hình</button></div>
+  <p class="small">Điều khiển riêng màn hình Load khi mở ứng dụng. Để trống URL nào thì ứng dụng dùng giao diện mặc định tương ứng.</p>
+  <label>Video nền Load (URL HTTPS MP4)<input id="loadVideoURL" type="url" placeholder="https://.../load-background.mp4" style="width:100%"></label>
+  <label>Ảnh nền Load (URL HTTPS)<input id="loadImageURL" type="url" placeholder="https://.../load-background.jpg" style="width:100%"></label>
+  <label>Logo Load (URL HTTPS)<input id="loadLogoURL" type="url" placeholder="https://.../logo.png" style="width:100%"></label>
+  <label>Độ phủ tối nền Load: <output id="loadOverlayOpacityValue">0.32</output><input id="loadOverlayOpacity" type="range" min="0" max="0.95" step="0.01" value="0.32" oninput="document.getElementById('loadOverlayOpacityValue').value=this.value"></label>
+  <div class="row"><button onclick="saveLicenseUIConfig()">Lưu giao diện Load</button><span id="loadUIStatus" class="small"></span></div>
+</section>
+</div>
+
+<div id="tab-keyui" class="tab-panel">
+<section>
+  <div class="row spread"><h2>Quản lý giao diện License Key</h2><button class="secondary" onclick="loadLicenseUIConfig()">Tải cấu hình</button></div>
+  <p class="small">Các thiết lập này áp dụng cho màn hình KÍCH HOẠT LICENSE trong ứng dụng iOS. Để trống URL nào thì dùng thành phần mặc định.</p>
+  <label>Video nền Key (URL HTTPS MP4)<input id="keyVideoURL" type="url" placeholder="https://.../key-background.mp4" style="width:100%"></label>
+  <label>Ảnh nền Key (URL HTTPS)<input id="keyImageURL" type="url" placeholder="https://.../key-background.jpg" style="width:100%"></label>
+  <label>Logo Key (URL HTTPS)<input id="keyLogoURL" type="url" placeholder="https://.../key-logo.png" style="width:100%"></label>
+  <label>Độ phủ tối toàn màn hình Key: <output id="keyOverlayOpacityValue">0.12</output><input id="keyOverlayOpacity" type="range" min="0" max="0.95" step="0.01" value="0.12" oninput="document.getElementById('keyOverlayOpacityValue').value=this.value"></label>
+  <label>Độ mờ khung nhập Key (0 = trong suốt, 1 = đục): <output id="keyCardOpacityValue">0.10</output><input id="keyCardOpacity" type="range" min="0" max="1" step="0.01" value="0.10" oninput="document.getElementById('keyCardOpacityValue').value=this.value"></label>
+  <div class="row"><button onclick="saveLicenseUIConfig()">Lưu giao diện Key</button><span id="keyUIStatus" class="small"></span></div>
+</section>
+</div>
+
 <div id="tab-ipa" class="tab-panel">
 <section>
   <div class="row spread"><h2>IPA chính thức</h2>
@@ -1922,7 +2444,7 @@ let searchTimer=null;
 document.getElementById('token').value=token;
 
 function showTab(name){
-  const allowed=['system','keys','patch','ipa','theme'];
+  const allowed=['system','keys','patch','ipa','theme','loadui','keyui'];
   if(!allowed.includes(name))name='system';
   for(const tab of allowed){
     document.getElementById('tab-'+tab).classList.toggle('active',tab===name);
@@ -1970,9 +2492,10 @@ async function login(){
     await loadAll();
     await loadServerState();
     await loadPatches();
-    await loadReplacementFiles();
     await loadOfficialIPA();
+    await loadReplacementFiles();
     await loadTheme();
+    await loadLicenseUIConfig();
   }catch(e){document.getElementById('auth').textContent='Lỗi: '+e.message;}
 }
 window.__adminDoLogin=login;
@@ -2228,18 +2751,27 @@ async function loadPatches(){
         '<div class="small">'+esc(new Date(Number(p.created_at)*1000).toLocaleString())+'</div></div>'+
         '<p class="small">Asset: '+esc(p.asset_name)+' · '+esc(bytes(p.size_bytes))+'</p>'+
         '<p class="small">IPA áp dụng: '+esc(p.official_ipa_file_name||"Tất cả IPA đã duyệt (Patch cũ)")+'</p>'+
+        '<p class="small">Tương thích: iOS '+esc(p.min_ios_version||"16.0")+' – '+esc(p.max_ios_version||"không giới hạn")+' · Phần cứng: '+esc((p.hardware_families||["all"]).join(" | "))+'</p>'+
         '<p class="small">SHA-256: <code>'+esc(p.sha256)+'</code></p>'+
         '<p class="small">Release tag: <code>'+esc(p.release_tag)+'</code></p>'+
         (p.notes?'<p class="small">Ghi chú: '+esc(p.notes)+'</p>':'')+
         '<div class="actions">'+
         '<button data-action="toggle" class="'+(p.active?'danger':'')+'">'+(p.active?'Tắt':'Bật')+'</button>'+
         '<button class="secondary" data-action="copysha">Sao chép SHA-256</button>'+
+        '<button class="secondary" data-action="compat">Sửa tương thích</button>'+
         '<button class="danger" data-action="delete">Xóa</button></div>';
       div.querySelector('[data-action="toggle"]').onclick=async()=>{
         try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/toggle','POST',{active:!p.active});await loadPatches();}
         catch(e){alert(e.message);}
       };
       div.querySelector('[data-action="copysha"]').onclick=()=>copyText(p.sha256);
+      div.querySelector('[data-action="compat"]').onclick=async()=>{
+        const min=prompt('iOS tối thiểu (vd 16.0):',p.min_ios_version||'16.0');if(min===null)return;
+        const max=prompt('iOS tối đa (để trống = không giới hạn):',p.max_ios_version||'');if(max===null)return;
+        const families=prompt('Phần cứng: all | iphone | ipad | a10 | mã máy; nhiều giá trị cách nhau bằng |:',(p.hardware_families||['all']).join('|'));if(families===null)return;
+        try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/compatibility','POST',{minIOSVersion:min,maxIOSVersion:max,hardwareFamilies:families});await loadPatches();}
+        catch(e){alert('Không cập nhật được tương thích: '+e.message);}
+      };
       div.querySelector('[data-action="delete"]').onclick=async()=>{
         if(!confirm('Xóa Patch này khỏi D1 và GitHub Release?'))return;
         try{await api('/admin/api/patches/'+encodeURIComponent(p.id)+'/delete','POST',{});await loadPatches();}
@@ -2301,6 +2833,8 @@ async function loadOfficialIPA(){
     const approved=j.officialIPAs||[];
     const select=document.getElementById('pOfficialIPA');
     select.replaceChildren();
+    const replacementSelect=document.getElementById('rOfficialIPA');
+    if(replacementSelect){const prev=replacementSelect.value;replacementSelect.replaceChildren(new Option('Chọn IPA áp dụng',''));approved.forEach(ipa=>replacementSelect.add(new Option(ipa.file_name+' · '+new Date(Number(ipa.created_at)*1000).toLocaleString(),ipa.id)));if(approved.some(ipa=>ipa.id===prev))replacementSelect.value=prev;}
     if(!approved.length){
       const option=document.createElement('option');option.value='';option.textContent='Chưa có IPA được duyệt';select.append(option);
       el.textContent='Chưa có IPA chính thức được duyệt.';
@@ -2369,7 +2903,7 @@ async function extractIPAInfoPlistInBrowser(file){
     const extraLen=cv.getUint16(cursor+30,true),commentLen=cv.getUint16(cursor+32,true);
     const localOffset=cv.getUint32(cursor+42,true);
     const name=decoder.decode(central.subarray(cursor+46,cursor+46+nameLen));
-    if(/^Payload\/[^/]+\.app\/Info\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
+    if(/^Payload\\/[^/]+\.app\\/Info\.plist$/.test(name)){found={name,method,compressedSize,uncompressedSize,localOffset};break;}
     cursor+=46+nameLen+extraLen+commentLen;
   }
   if(!found)throw Error('Không tìm thấy Info.plist trong IPA.');
@@ -2461,15 +2995,17 @@ async function loadReplacementFiles(){
       const info=document.createElement('div');
       const title=document.createElement('div');title.className='item-title';title.textContent=f.name;
       const meta=document.createElement('div');meta.className='small';
-      meta.textContent=f.bundle_id+' · '+f.relative_path+' · '+bytes(f.size_bytes)+' · '+new Date(Number(f.created_at)*1000).toLocaleString();
+      meta.textContent=f.bundle_id+' · '+f.relative_path+' · '+(f.official_ipa_file_name||'CHƯA GÁN IPA')+' · '+bytes(f.size_bytes)+' · '+new Date(Number(f.created_at)*1000).toLocaleString();
       const state=document.createElement('span');state.className='pill '+(f.active?'active':'blocked');state.textContent=f.active?'ĐANG BẬT':'ĐÃ TẮT';
       info.append(title,meta,state);head.append(info);
       const actions=document.createElement('div');actions.className='actions';
+      const ipaSelect=document.createElement('select');ipaSelect.style.maxWidth='220px';ipaSelect.add(new Option('Chọn IPA',''));(window.adminOfficialIPAs||[]).forEach(ipa=>ipaSelect.add(new Option(ipa.file_name,ipa.id)));ipaSelect.value=f.official_ipa_id||'';
+      const assign=document.createElement('button');assign.className='secondary';assign.textContent='Gán IPA';assign.onclick=async()=>{if(!ipaSelect.value){alert('Chọn IPA trước.');return;}try{await api('/admin/api/replacement-files/'+encodeURIComponent(f.id)+'/assign','POST',{officialIPAId:ipaSelect.value});await loadReplacementFiles();}catch(e){alert('Không gán được IPA: '+e.message);}};
       const toggle=document.createElement('button');toggle.className='secondary';toggle.textContent=f.active?'Tắt':'Bật';
       toggle.onclick=async()=>{try{await api('/admin/api/replacement-files/'+encodeURIComponent(f.id)+'/toggle','POST',{active:!f.active});await loadReplacementFiles();}catch(e){alert('Không đổi được trạng thái: '+e.message);}};
       const del=document.createElement('button');del.className='danger';del.textContent='Xóa';
       del.onclick=async()=>{if(!confirm('Xóa File thay thế "'+f.name+'" khỏi danh sách và GitHub?'))return;try{await api('/admin/api/replacement-files/'+encodeURIComponent(f.id)+'/delete','POST',{});await loadReplacementFiles();}catch(e){alert('Không xóa được: '+e.message);}};
-      actions.append(toggle,del);head.append(actions);div.append(head);el.append(div);
+      actions.append(ipaSelect,assign,toggle,del);head.append(actions);div.append(head);el.append(div);
     }
   }catch(e){el.textContent='Lỗi tải danh sách: '+e.message;}
 }
@@ -2479,11 +3015,13 @@ async function uploadReplacementFile(){
   const name=document.getElementById('rName').value.trim();
   const bundleId=document.getElementById('rBundleId').value.trim();
   const relativePath=document.getElementById('rPath').value.trim();
+  const officialIPAId=document.getElementById('rOfficialIPA').value;
   const status=document.getElementById('rUploadStatus');
   if(!file){alert('Chọn file cần thay thế.');return;}
   if(!name||!bundleId||!relativePath){alert('Nhập tên, Bundle ID và đường dẫn trong app.');return;}
+  if(!officialIPAId){alert('Chọn IPA áp dụng cho file thay thế.');return;}
   if(file.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
-  const qs=new URLSearchParams({name,bundleId,relativePath,filename:file.name});
+  const qs=new URLSearchParams({name,bundleId,relativePath,filename:file.name,officialIPAId});
   status.textContent='Đang upload '+file.name+' ('+bytes(file.size)+')...';
   try{
     const j=await api('/admin/api/replacement-files/upload?'+qs.toString(),'POST',undefined,await file.arrayBuffer());
@@ -2503,12 +3041,15 @@ async function uploadPatch(){
   const category=document.getElementById('pCategory').value;
   const notes=document.getElementById('pNotes').value.trim();
   const officialIPAId=document.getElementById('pOfficialIPA').value;
+  const minIOSVersion=document.getElementById('pMinIOS').value.trim()||'16.0';
+  const maxIOSVersion=document.getElementById('pMaxIOS').value.trim();
+  const hardwareFamilies=document.getElementById('pHardwareFamilies').value.trim()||'all';
   if(!officialIPAId){alert('Hãy duyệt IPA trước và chọn IPA áp dụng cho Patch.');return;}
   if(!f){alert('Chọn file .3105 hoặc .3106');return;}
   if(!/\.(3105|3106)$/i.test(f.name)){alert('File phải có đuôi .3105 hoặc .3106');return;}
   if(!name||!version){alert('Nhập tên và phiên bản');return;}
   if(f.size>95*1024*1024){alert('File vượt 95 MB — không thể upload qua Workers.');return;}
-  const qs=new URLSearchParams({name,version,channel,target,category,notes,filename:f.name,officialIPAId});
+  const qs=new URLSearchParams({name,version,channel,target,category,notes,filename:f.name,officialIPAId,minIOSVersion,maxIOSVersion,hardwareFamilies});
   const status=document.getElementById('pUploadStatus');
   status.textContent='Đang upload '+f.name+' ('+bytes(f.size)+')...';
   try{
@@ -2540,15 +3081,326 @@ window.deleteSelectedOfficialIPA=deleteSelectedOfficialIPA;
 window.setAllOfficialIPAChecks=setAllOfficialIPAChecks;
 let themeOrder=['status','launch','clean','footer'];
 const themeLabels={status:'Trạng thái thiết bị',launch:'Mở game',clean:'Dọn dẹp bộ nhớ',footer:'Trạng thái hệ thống'};
-async function uploadThemeBackground(page){const input=document.getElementById(page+'BackgroundFile');const file=input.files&&input.files[0];const status=document.getElementById(page+'UploadStatus');if(!file){status.textContent='Hãy chọn file trước.';return;}const ext=(file.name.split('.').pop()||'').toLowerCase();const types={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',mp4:'video/mp4',mp3:'audio/mpeg'};const type=types[ext];if(!type){status.textContent='Chỉ hỗ trợ JPG, PNG, WebP, MP4, MP3.';return;}if(file.size>90*1024*1024){status.textContent='File vượt quá 90 MB.';return;}status.textContent='Đang tải '+file.name+'...';try{const result=await api('/admin/api/theme/upload?filename='+encodeURIComponent(file.name),'POST',undefined,file);if(page==='music'){document.getElementById('themeMusicURL').value=result.url;status.textContent='Đã tải nhạc lên · '+bytes(result.size);}else{document.getElementById(page+'BackgroundURL').value=result.url;document.getElementById(page+'BackgroundType').value=type==='video/mp4'?'video':'image';status.textContent='Tải lên thành công · '+bytes(result.size);previewTheme();}}catch(e){status.textContent='Lỗi tải lên: '+e.message;}}window.uploadThemeBackground=uploadThemeBackground;const screenLayoutNames={loading:'Màn hình Load',license:'Màn hình Key / Kích hoạt License',home:'Trang chủ',features:'Tính năng / Patch',settings:'Cài đặt',info:'Thông tin'};const screenLayoutFields=['x','y','scale','width'];function renderScreenLayoutControls(saved){const root=document.getElementById('screenLayoutControls');if(!root)return;root.replaceChildren();Object.entries(screenLayoutNames).forEach(([key,title])=>{const box=document.createElement('section');box.style.cssText='border:1px solid #334155;border-radius:10px;padding:10px;margin:6px 0';const h=document.createElement('b');h.textContent=title;box.append(h);const row=document.createElement('div');row.className='theme-grid';screenLayoutFields.forEach(field=>{const label=document.createElement('label');label.textContent=({x:'X',y:'Y',scale:'Tỷ lệ %',width:'Rộng tối đa'})[field];const input=document.createElement('input');input.type='number';input.step=field==='scale'?1:1;input.dataset.screen=key;input.dataset.layoutField=field;input.value=(saved&&saved[key]&&saved[key][field]!==undefined)?saved[key][field]:(field==='scale'?100:0);input.oninput=previewTheme;label.append(input);row.append(label);});box.append(row);root.append(box);});}function readScreenLayouts(){const result={};document.querySelectorAll('[data-screen][data-layout-field]').forEach(input=>{const key=input.dataset.screen,field=input.dataset.layoutField;(result[key]||(result[key]={}))[field]=Number(input.value)||0;});return result;}
-function readThemeConfig(){const patchNames={};document.querySelectorAll('[data-theme-patch-id]').forEach(el=>{const value=el.value.trim();if(value)patchNames[el.dataset.themePatchId]=value;});return {announcementEnabled:document.getElementById('themeAnnouncementEnabled').checked,announcement:document.getElementById('themeAnnouncement').value.trim(),musicEnabled:document.getElementById('themeMusicEnabled').checked,musicVolume:Number(document.getElementById('themeMusicVolume').value)/100,musicURL:document.getElementById('themeMusicURL').value.trim(),title:document.getElementById('themeTitle').value,subtitle:document.getElementById('themeSubtitle').value,backgroundURL:document.getElementById('homeBackgroundURL').value,backgroundType:document.getElementById('homeBackgroundType').value,homeBackgroundURL:document.getElementById('homeBackgroundURL').value,homeBackgroundType:document.getElementById('homeBackgroundType').value,featuresBackgroundURL:document.getElementById('featuresBackgroundURL').value,featuresBackgroundType:document.getElementById('featuresBackgroundType').value,settingsBackgroundURL:document.getElementById('settingsBackgroundURL').value,settingsBackgroundType:document.getElementById('settingsBackgroundType').value,accent:document.getElementById('themeAccent').value,overlay:Number(document.getElementById('themeOverlay').value),cardOpacity:Number(document.getElementById('themeCardOpacity').value),chamsOffTrackColor:document.getElementById('themeChamsOffTrackColor').value,tabHome:document.getElementById('themeTabHome').value,tabFeatures:document.getElementById('themeTabFeatures').value,tabSettings:document.getElementById('themeTabSettings').value,patchTitle:document.getElementById('themePatchTitle').value,patchAimNote:document.getElementById('themePatchAimNote').value,patchModNote:document.getElementById('themePatchModNote').value,patchLocationNote:document.getElementById('themePatchLocationNote').value,patchNames,order:themeOrder.slice(),screenLayouts:readScreenLayouts()};}
-function fillThemeConfig(t){t=t||{};document.getElementById('themeAnnouncementEnabled').checked=t.announcementEnabled===true;document.getElementById('themeAnnouncement').value=t.announcement||'';document.getElementById('themeMusicEnabled').checked=t.musicEnabled!==false;document.getElementById('themeMusicVolume').value=Math.round((t.musicVolume===undefined?0.5:t.musicVolume)*100);document.getElementById('themeMusicVolumeValue').textContent=document.getElementById('themeMusicVolume').value+'%';document.getElementById('themeMusicURL').value=t.musicURL||'';document.getElementById('themeTitle').value=t.title||'TIENDAT';document.getElementById('themeSubtitle').value=t.subtitle||'PATCH CONTROL CENTER';document.getElementById('homeBackgroundURL').value=t.homeBackgroundURL||t.backgroundURL||'';document.getElementById('homeBackgroundType').value=(t.homeBackgroundType||t.backgroundType)==='video'?'video':'image';document.getElementById('featuresBackgroundURL').value=t.featuresBackgroundURL||t.homeBackgroundURL||t.backgroundURL||'';document.getElementById('featuresBackgroundType').value=(t.featuresBackgroundType||t.homeBackgroundType||t.backgroundType)==='video'?'video':'image';document.getElementById('settingsBackgroundURL').value=t.settingsBackgroundURL||'';document.getElementById('settingsBackgroundType').value=t.settingsBackgroundType==='video'?'video':'image';document.getElementById('themeAccent').value=t.accent||'#ffffff';document.getElementById('themeOverlay').value=t.overlay===undefined?0.2:t.overlay;document.getElementById('themeCardOpacity').value=t.cardOpacity===undefined?0.1:t.cardOpacity;document.getElementById('themeChamsOffTrackColor').value=/^#[0-9a-f]{6}$/i.test(t.chamsOffTrackColor||'')?t.chamsOffTrackColor:'#ffffff';document.getElementById('themeTabHome').value=t.tabHome||'Trang chủ';document.getElementById('themeTabFeatures').value=t.tabFeatures||'Tính năng';document.getElementById('themeTabSettings').value=t.tabSettings||'Cài đặt';document.getElementById('themePatchTitle').value=t.patchTitle||'PATCH';document.getElementById('themePatchAimNote').value=t.patchAimNote||'';document.getElementById('themePatchModNote').value=t.patchModNote||'';document.getElementById('themePatchLocationNote').value=t.patchLocationNote||'';themeOrder=Array.isArray(t.order)?t.order.filter(k=>themeLabels[k]):['status','launch','clean','footer'];renderThemeOrder();renderThemePatchNames(t.patchNames||{});renderScreenLayoutControls(t.screenLayouts||{});previewTheme();}
+async function uploadThemeBackground(page){const input=document.getElementById(page+'BackgroundFile');const file=input.files&&input.files[0];const status=document.getElementById(page+'UploadStatus');if(!file){status.textContent='Hãy chọn file trước.';return;}const ext=(file.name.split('.').pop()||'').toLowerCase();const types={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',mp4:'video/mp4',mp3:'audio/mpeg'};const type=types[ext];if(!type){status.textContent='Chỉ hỗ trợ JPG, PNG, WebP, MP4, MP3.';return;}if(file.size>90*1024*1024){status.textContent='File vượt quá 90 MB.';return;}status.textContent='Đang tải '+file.name+'...';try{const result=await api('/admin/api/theme/upload?filename='+encodeURIComponent(file.name),'POST',undefined,file);if(page==='music'){document.getElementById('themeMusicURL').value=result.url;status.textContent='Đã tải nhạc lên · '+bytes(result.size);}else{document.getElementById(page+'BackgroundURL').value=result.url;document.getElementById(page+'BackgroundType').value=type==='video/mp4'?'video':'image';status.textContent='Tải lên thành công · '+bytes(result.size);previewTheme();}}catch(e){status.textContent='Lỗi tải lên: '+e.message;}}window.uploadThemeBackground=uploadThemeBackground;const screenLayoutNames={loading:'Màn hình Load',license:'Màn hình Key / Kích hoạt License',home:'Trang chủ',features:'Tính năng / Patch',settings:'Cài đặt',info:'Thông tin'};const screenLayoutFields=['x','y','scale','width','height'];const componentLayoutNames={'home.header':'Trang chủ · Tiêu đề','home.announcement':'Trang chủ · Thông báo','home.status':'Trang chủ · Trạng thái thiết bị','home.launch':'Trang chủ · Mở game','home.clean':'Trang chủ · Dọn dẹp','home.footer':'Trang chủ · Chân trang','features.aim':'Tính năng · AIM','features.mod':'Tính năng · MOD','features.location':'Tính năng · Định vị','features.patchList':'Tính năng · Danh sách Patch','features.gameCard':'Tính năng · Thẻ game','settings.audio':'Cài đặt · Âm thanh','settings.appearanceMode':'Cài đặt · Chế độ giao diện','settings.customize':'Cài đặt · Tùy chỉnh giao diện','settings.security':'Cài đặt · Hệ thống và bảo mật','settings.device':'Cài đặt · Thiết bị','info.details':'Thông tin · Thẻ thông tin iOS','info.developer':'Thông tin · Dòng nhà phát triển','info.contact':'Thông tin · Nút liên hệ','license.panel':'License · Toàn bộ khung nhập Key','loading.content':'Loading · Nội dung tải'};function renderScreenLayoutControls(saved){const root=document.getElementById('screenLayoutControls');if(!root)return;root.replaceChildren();Object.entries(screenLayoutNames).forEach(([key,title])=>{const box=document.createElement('section');box.style.cssText='border:1px solid #334155;border-radius:10px;padding:10px;margin:6px 0';const h=document.createElement('b');h.textContent=title;box.append(h);const row=document.createElement('div');row.className='theme-grid';screenLayoutFields.forEach(field=>{const label=document.createElement('label');label.textContent=({x:'X',y:'Y',scale:'Tỷ lệ %',width:'Rộng tối đa',height:'Cao tối đa'})[field];const input=document.createElement('input');input.type='number';input.step=1;input.dataset.screen=key;input.dataset.layoutField=field;input.value=(saved&&saved[key]&&saved[key][field]!==undefined)?saved[key][field]:(field==='scale'?100:0);input.oninput=previewTheme;label.append(input);row.append(label);});box.append(row);root.append(box);});}function readScreenLayouts(){const result={};document.querySelectorAll('[data-screen][data-layout-field]').forEach(input=>{const key=input.dataset.screen,field=input.dataset.layoutField;(result[key]||(result[key]={}))[field]=Number(input.value)||0;});return result;}function resetScreenLayouts(){renderScreenLayoutControls({});previewTheme();}function renderComponentLayoutControls(saved){const root=document.getElementById('componentLayoutControls');if(!root)return;root.replaceChildren();Object.entries(componentLayoutNames).forEach(([key,title])=>{const box=document.createElement('section');box.style.cssText='border:1px solid #334155;border-radius:10px;padding:10px;margin:6px 0';const h=document.createElement('b');h.textContent=title;box.append(h);const row=document.createElement('div');row.className='theme-grid';screenLayoutFields.forEach(field=>{const label=document.createElement('label');label.textContent=({x:'X',y:'Y',scale:'Tỷ lệ %',width:'Rộng tối đa'})[field];const input=document.createElement('input');input.type='number';input.step=1;input.dataset.component=key;input.dataset.componentField=field;input.value=(saved&&saved[key]&&saved[key][field]!==undefined)?saved[key][field]:(field==='scale'?100:0);label.append(input);row.append(label);});box.append(row);root.append(box);});}function readComponentLayouts(){const result={};document.querySelectorAll('[data-component][data-component-field]').forEach(input=>{const key=input.dataset.component,field=input.dataset.componentField;(result[key]||(result[key]={}))[field]=Number(input.value)||0;});return result;}function resetComponentLayouts(){renderComponentLayoutControls({});previewTheme();}
+function readThemeConfig(){const patchNames={};document.querySelectorAll('[data-theme-patch-id]').forEach(el=>{const value=el.value.trim();if(value)patchNames[el.dataset.themePatchId]=value;});return {showDeviceStatus:document.getElementById('themeShowDeviceStatus').checked,showLaunchGame:document.getElementById('themeShowLaunchGame').checked,showCleaner:document.getElementById('themeShowCleaner').checked,showSystemFooter:document.getElementById('themeShowSystemFooter').checked,showGameCard:document.getElementById('themeShowGameCard').checked,showAimCategory:document.getElementById('themeShowAimCategory').checked,showModCategory:document.getElementById('themeShowModCategory').checked,showLocationCategory:document.getElementById('themeShowLocationCategory').checked,gameTitle:document.getElementById('themeGameTitle').value,gameBundleLabel:document.getElementById('themeGameBundleLabel').value,gameURLScheme:document.getElementById('themeGameURLScheme').value.trim(),announcementEnabled:document.getElementById('themeAnnouncementEnabled').checked,announcement:document.getElementById('themeAnnouncement').value.trim(),musicEnabled:document.getElementById('themeMusicEnabled').checked,musicVolume:Number(document.getElementById('themeMusicVolume').value)/100,musicURL:document.getElementById('themeMusicURL').value.trim(),title:document.getElementById('themeTitle').value,subtitle:document.getElementById('themeSubtitle').value,backgroundURL:document.getElementById('homeBackgroundURL').value,backgroundType:document.getElementById('homeBackgroundType').value,homeBackgroundURL:document.getElementById('homeBackgroundURL').value,homeBackgroundType:document.getElementById('homeBackgroundType').value,featuresBackgroundURL:document.getElementById('featuresBackgroundURL').value,featuresBackgroundType:document.getElementById('featuresBackgroundType').value,settingsBackgroundURL:document.getElementById('settingsBackgroundURL').value,settingsBackgroundType:document.getElementById('settingsBackgroundType').value,accent:document.getElementById('themeAccent').value,overlay:Number(document.getElementById('themeOverlay').value),cardOpacity:Number(document.getElementById('themeCardOpacity').value),tabHome:document.getElementById('themeTabHome').value,tabFeatures:document.getElementById('themeTabFeatures').value,tabSettings:document.getElementById('themeTabSettings').value,patchTitle:document.getElementById('themePatchTitle').value,cardColor:document.getElementById('themeCardColor').value,cardBorderColor:document.getElementById('themeCardBorderColor').value,primaryTextColor:document.getElementById('themePrimaryTextColor').value,secondaryTextColor:document.getElementById('themeSecondaryTextColor').value,patchOffTrackColor:document.getElementById('themePatchOffTrackColor').value,patchOffKnobColor:document.getElementById('themePatchOffKnobColor').value,patchOnTrackColor:document.getElementById('themePatchOnTrackColor').value,patchOnKnobColor:document.getElementById('themePatchOnKnobColor').value,cardCornerRadius:Number(document.getElementById('themeCardCornerRadius').value),cardBorderWidth:Number(document.getElementById('themeCardBorderWidth').value),patchSwitchWidth:Number(document.getElementById('themePatchSwitchWidth').value),patchSwitchHeight:Number(document.getElementById('themePatchSwitchHeight').value),backgroundColor:document.getElementById('themeBackgroundColor').value,backgroundOverlayColor:document.getElementById('themeBackgroundOverlayColor').value,buttonColor:document.getElementById('themeButtonColor').value,buttonTextColor:document.getElementById('themeButtonTextColor').value,iconColor:document.getElementById('themeIconColor').value,tabBarColor:document.getElementById('themeTabBarColor').value,tabBarBorderColor:document.getElementById('themeTabBarBorderColor').value,cardShape:document.getElementById('themeCardShape').value,buttonCornerRadius:Number(document.getElementById('themeButtonCornerRadius').value),sectionSpacing:Number(document.getElementById('themeSectionSpacing').value),cardShadowRadius:Number(document.getElementById('themeCardShadowRadius').value),cardShadowColor:document.getElementById('themeCardShadowColor').value,cardPadding:Number(document.getElementById('themeCardPadding').value),patchAimNote:document.getElementById('themePatchAimNote').value,patchModNote:document.getElementById('themePatchModNote').value,patchLocationNote:document.getElementById('themePatchLocationNote').value,patchNames,order:themeOrder.slice(),screenLayouts:readScreenLayouts(),componentLayouts:readComponentLayouts(),studioDocument:studioDocument,infoTitle:document.getElementById('infoTitle').value.trim(),infoDescription:document.getElementById('infoDescription').value.trim(),infoVersion:document.getElementById('infoVersion').value.trim(),infoDeveloper:document.getElementById('infoDeveloper').value.trim(),infoContactLabel:document.getElementById('infoContactLabel').value.trim(),infoContactURL:document.getElementById('infoContactURL').value.trim()};}
+function fillThemeConfig(t){t=t||{};if(t.studioDocument&&Array.isArray(t.studioDocument.screens)&&t.studioDocument.screens.length){studioDocument=t.studioDocument;}else{studioDocument={screens:[{id:'home',name:'Trang chủ',elements:[]},{id:'features',name:'Tính năng',elements:[]},{id:'settings',name:'Cài đặt',elements:[]}]};}for(const [id,key] of [['themeShowDeviceStatus','showDeviceStatus'],['themeShowLaunchGame','showLaunchGame'],['themeShowCleaner','showCleaner'],['themeShowSystemFooter','showSystemFooter'],['themeShowGameCard','showGameCard'],['themeShowAimCategory','showAimCategory'],['themeShowModCategory','showModCategory'],['themeShowLocationCategory','showLocationCategory']])document.getElementById(id).checked=t[key]!==false;document.getElementById('themeGameTitle').value=t.gameTitle||'Free Fire VN';document.getElementById('themeGameBundleLabel').value=t.gameBundleLabel||'com.garena.ffvn';document.getElementById('themeGameURLScheme').value=t.gameURLScheme||'freefirevn';document.getElementById('themeAnnouncementEnabled').checked=t.announcementEnabled===true;document.getElementById('themeAnnouncement').value=t.announcement||'';document.getElementById('themeMusicEnabled').checked=t.musicEnabled!==false;document.getElementById('themeMusicVolume').value=Math.round((t.musicVolume===undefined?0.5:t.musicVolume)*100);document.getElementById('themeMusicVolumeValue').textContent=document.getElementById('themeMusicVolume').value+'%';document.getElementById('themeMusicURL').value=t.musicURL||'';document.getElementById('infoTitle').value=t.infoTitle||'Giới thiệu ứng dụng';document.getElementById('infoDescription').value=t.infoDescription||'Thông tin và hỗ trợ ứng dụng';document.getElementById('infoVersion').value=t.infoVersion||'';document.getElementById('infoDeveloper').value=t.infoDeveloper||'TienDat';document.getElementById('infoContactLabel').value=t.infoContactLabel||'LIÊN HỆ ZALO ADMIN';document.getElementById('infoContactURL').value=t.infoContactURL||'https://zalo.me/0986321175';document.getElementById('themeTitle').value=t.title||'TIENDAT';document.getElementById('themeSubtitle').value=t.subtitle||'PATCH CONTROL CENTER';document.getElementById('homeBackgroundURL').value=t.homeBackgroundURL||t.backgroundURL||'';document.getElementById('homeBackgroundType').value=(t.homeBackgroundType||t.backgroundType)==='video'?'video':'image';document.getElementById('featuresBackgroundURL').value=t.featuresBackgroundURL||t.homeBackgroundURL||t.backgroundURL||'';document.getElementById('featuresBackgroundType').value=(t.featuresBackgroundType||t.homeBackgroundType||t.backgroundType)==='video'?'video':'image';document.getElementById('settingsBackgroundURL').value=t.settingsBackgroundURL||'';document.getElementById('settingsBackgroundType').value=t.settingsBackgroundType==='video'?'video':'image';document.getElementById('themeAccent').value=t.accent||'#ffffff';document.getElementById('themeOverlay').value=t.overlay===undefined?0.2:t.overlay;document.getElementById('themeCardOpacity').value=t.cardOpacity===undefined?0.1:t.cardOpacity;document.getElementById('themeTabHome').value=t.tabHome||'Trang chủ';document.getElementById('themeTabFeatures').value=t.tabFeatures||'Tính năng';document.getElementById('themeTabSettings').value=t.tabSettings||'Cài đặt';document.getElementById('themePatchTitle').value=t.patchTitle||'PATCH';document.getElementById('themeCardColor').value=t.cardColor||'#ffffff';document.getElementById('themeCardBorderColor').value=t.cardBorderColor||'#ffffff';document.getElementById('themePrimaryTextColor').value=t.primaryTextColor||'#ffffff';document.getElementById('themeSecondaryTextColor').value=t.secondaryTextColor||'#b3b3b3';document.getElementById('themePatchOffTrackColor').value=t.patchOffTrackColor||'#ffffff';document.getElementById('themePatchOffKnobColor').value=t.patchOffKnobColor||'#ffffff';document.getElementById('themePatchOnTrackColor').value=t.patchOnTrackColor||t.accent||'#ffffff';document.getElementById('themePatchOnKnobColor').value=t.patchOnKnobColor||'#000000';document.getElementById('themeCardCornerRadius').value=t.cardCornerRadius??16;document.getElementById('themeCardRadiusValue').textContent=document.getElementById('themeCardCornerRadius').value+' px';document.getElementById('themeCardBorderWidth').value=t.cardBorderWidth??0.7;document.getElementById('themeBorderWidthValue').textContent=document.getElementById('themeCardBorderWidth').value+' px';document.getElementById('themePatchSwitchWidth').value=t.patchSwitchWidth??50;document.getElementById('themeSwitchWidthValue').textContent=document.getElementById('themePatchSwitchWidth').value+' px';document.getElementById('themePatchSwitchHeight').value=t.patchSwitchHeight??30;document.getElementById('themeSwitchHeightValue').textContent=document.getElementById('themePatchSwitchHeight').value+' px';document.getElementById('themeBackgroundColor').value=t.backgroundColor||'#000000';document.getElementById('themeBackgroundOverlayColor').value=t.backgroundOverlayColor||'#000000';document.getElementById('themeButtonColor').value=t.buttonColor||'#22c55e';document.getElementById('themeButtonTextColor').value=t.buttonTextColor||'#000000';document.getElementById('themeIconColor').value=t.iconColor||t.accent||'#ffffff';document.getElementById('themeTabBarColor').value=t.tabBarColor||t.backgroundColor||'#000000';document.getElementById('themeTabBarBorderColor').value=t.tabBarBorderColor||'#333333';document.getElementById('themeCardShape').value=['rounded','square','capsule'].includes(t.cardShape)?t.cardShape:'rounded';document.getElementById('themeButtonCornerRadius').value=t.buttonCornerRadius??16;document.getElementById('themeButtonRadiusValue').textContent=document.getElementById('themeButtonCornerRadius').value+' px';document.getElementById('themeSectionSpacing').value=t.sectionSpacing??18;document.getElementById('themeSectionSpacingValue').textContent=document.getElementById('themeSectionSpacing').value+' px';document.getElementById('themeCardShadowRadius').value=t.cardShadowRadius??0;document.getElementById('themeShadowRadiusValue').textContent=document.getElementById('themeCardShadowRadius').value+' px';document.getElementById('themeCardShadowColor').value=t.cardShadowColor||'#000000';document.getElementById('themeCardPadding').value=t.cardPadding??16;document.getElementById('themeCardPaddingValue').textContent=document.getElementById('themeCardPadding').value+' px';document.getElementById('themePatchAimNote').value=t.patchAimNote||'';document.getElementById('themePatchModNote').value=t.patchModNote||'';document.getElementById('themePatchLocationNote').value=t.patchLocationNote||'';themeOrder=Array.isArray(t.order)?t.order.filter(k=>themeLabels[k]):['status','launch','clean','footer'];renderThemeOrder();renderThemePatchNames(t.patchNames||{});renderScreenLayoutControls(t.screenLayouts||{});renderComponentLayoutControls(t.componentLayouts||{});previewTheme();}
 function renderThemeOrder(){const box=document.getElementById('themeComponents');box.replaceChildren();themeOrder.forEach((key,index)=>{const el=document.createElement('div');el.textContent='☰  '+themeLabels[key]+'  ·  '+(index+1);el.draggable=true;el.dataset.key=key;el.style.cssText='padding:12px;margin:6px 0;border:1px solid #cbd5e1;border-radius:10px;background:#f8fafc;cursor:grab';el.addEventListener('dragstart',()=>el.style.opacity='.4');el.addEventListener('dragend',()=>el.style.opacity='1');el.addEventListener('dragover',e=>e.preventDefault());el.addEventListener('drop',e=>{e.preventDefault();const moving=box.querySelector('[style*=opacity]');if(!moving||moving===el)return;const from=themeOrder.indexOf(moving.dataset.key),to=themeOrder.indexOf(key);themeOrder.splice(from,1);themeOrder.splice(to,0,moving.dataset.key);renderThemeOrder();previewTheme();});box.appendChild(el);});}
-function previewTheme(){const t=readThemeConfig();const p=document.getElementById('themePreview');if(!p)return;document.getElementById('previewTitle').textContent=t.title;document.getElementById('previewSubtitle').textContent=t.subtitle;document.getElementById('previewTabs').textContent=t.tabHome+'　'+t.tabFeatures+'　'+t.tabSettings;const previewVideo=document.getElementById('themePreviewVideo');if(t.backgroundType==='video'&&t.backgroundURL){p.style.backgroundImage='linear-gradient(rgba(0,0,0,'+t.overlay+'),rgba(0,0,0,'+t.overlay+'))';previewVideo.src=t.backgroundURL;previewVideo.classList.remove('hidden');previewVideo.play().catch(()=>{});}else{previewVideo.pause();previewVideo.removeAttribute('src');previewVideo.load();previewVideo.classList.add('hidden');p.style.backgroundImage=t.backgroundURL?'linear-gradient(rgba(0,0,0,'+t.overlay+'),rgba(0,0,0,'+t.overlay+')),url('+JSON.stringify(t.backgroundURL)+')':'linear-gradient(#18202c,#050505)';}const homeLayout=t.screenLayouts&&t.screenLayouts.home||{};p.style.transform='translate('+Number(homeLayout.x||0)+'px,'+Number(homeLayout.y||0)+'px) scale('+Math.max(.5,Math.min(1.5,Number(homeLayout.scale||100)/100))+')';p.style.transformOrigin='center center';p.style.width=Number(homeLayout.width)>0?Math.min(1000,Number(homeLayout.width))+'px':'';p.style.borderColor=t.accent;document.getElementById('previewCards').style.background='rgba(255,255,255,'+t.cardOpacity+')';const patch=document.getElementById('previewPatch');patch.style.background='rgba(255,255,255,'+t.cardOpacity+')';patch.style.borderColor=t.accent;patch.querySelectorAll('div').forEach(el=>el.style.background='rgba(255,255,255,'+t.cardOpacity+')');const chamsPreview=patch.querySelector('[data-chams-preview]');if(chamsPreview)chamsPreview.style.background=t.chamsOffTrackColor;patch.querySelector('b').textContent=(t.patchTitle||'PATCH')+' · AIM';patch.querySelector('b').style.color=t.accent;}
+let themePreviewPage=0,themeFeatureScreen=0,themeFeatureCategory='AIM';
+function setThemePreviewPage(page){themePreviewPage=Math.max(0,Math.min(3,Number(page)||0));themeFeatureScreen=0;previewTheme();studioRenderLayers();studioRenderInspector();}
+function setThemeFeatureScreen(screen,category){themeFeatureScreen=Math.max(0,Math.min(2,Number(screen)||0));if(category)themeFeatureCategory=category;previewTheme();}
+function previewTheme(){
+ const t=readThemeConfig(),p=document.getElementById('themePreview');if(!p)return;
+ const body=document.getElementById('previewPageBody'),video=document.getElementById('themePreviewVideo');
+ const urls=[t.homeBackgroundURL||t.backgroundURL,t.featuresBackgroundURL||t.homeBackgroundURL||t.backgroundURL,t.settingsBackgroundURL];
+ const types=[t.homeBackgroundType||t.backgroundType,t.featuresBackgroundType||t.homeBackgroundType||t.backgroundType,t.settingsBackgroundType];
+ const builtin=[
+  'https://raw.githubusercontent.com/tiendatpronhubacho/Top1-Make/main/ThreeOneOSSix/Assets.xcassets/background_home.imageset/background_home.jpg',
+  'https://raw.githubusercontent.com/tiendatpronhubacho/Top1-Make/main/ThreeOneOSSix/Assets.xcassets/background_features.imageset/background_features.jpg',
+  'https://raw.githubusercontent.com/tiendatpronhubacho/Top1-Make/main/ThreeOneOSSix/Assets.xcassets/background_settings.imageset/background_settings.jpg'
+ ];
+ const remoteRaw=urls[themePreviewPage]||'',raw=remoteRaw||builtin[themePreviewPage],type=remoteRaw?(types[themePreviewPage]||'image'):'image';
+ const accent=t.accent||'#ffffff',cardFillColor=t.cardColor||'#ffffff',border=t.cardBorderColor||'#ffffff';
+ const text=t.primaryTextColor||'#ffffff',muted=t.secondaryTextColor||'#b3b3b3';
+ const button=t.buttonColor||'#22c55e',buttonText=t.buttonTextColor||'#000000',icon=t.iconColor||accent;
+ const radius=t.cardShape==='square'?0:(t.cardShape==='capsule'?999:(t.cardCornerRadius??16));
+ const buttonRadius=t.buttonCornerRadius??16,bw=t.cardBorderWidth??0.7;
+ const opacity=t.cardOpacity??0.1,pad=t.cardPadding??16,shadow=t.cardShadowRadius??0;
+ const cardStyle='background:rgba('+hexRGB(cardFillColor)+','+opacity+');border:'+bw+'px solid '+border+';border-radius:'+radius+'px;padding:'+pad+'px;color:'+text+';margin:8px 0;box-shadow:0 4px '+shadow+'px '+(t.cardShadowColor||'#000000');
+ const buttonStyle='background:'+button+';color:'+buttonText+';border:0;border-radius:'+buttonRadius+'px;padding:9px 12px;text-align:center;font-weight:800;width:100%';
+ const switchHTML=(on)=>'<span style="display:inline-flex;vertical-align:middle;align-items:center;width:'+t.patchSwitchWidth+'px;height:'+t.patchSwitchHeight+'px;border-radius:99px;background:'+(on?(t.patchOnTrackColor||accent):(t.patchOffTrackColor||'#ffffff'))+';padding:3px;box-sizing:border-box;justify-content:'+(on?'flex-end':'flex-start')+'"><i style="display:block;width:'+(t.patchSwitchHeight-6)+'px;height:'+(t.patchSwitchHeight-6)+'px;border-radius:50%;background:'+(on?(t.patchOnKnobColor||'#000000'):(t.patchOffKnobColor||'#ffffff'))+'"></i></span>';
+ const overlay=t.overlay??0.2,overlayRGB=hexRGB(t.backgroundOverlayColor||'#000000');
+ p.style.borderColor=t.tabBarBorderColor||border;p.style.backgroundColor=t.backgroundColor||'#000000';
+ if(type==='video'&&raw){video.src=raw;video.classList.remove('hidden');video.play().catch(()=>{});p.style.backgroundImage='linear-gradient(rgba('+overlayRGB+','+overlay+'),rgba('+overlayRGB+','+overlay+'))';}
+ else{video.pause();video.removeAttribute('src');video.load();video.classList.add('hidden');p.style.backgroundImage=raw?'linear-gradient(rgba('+overlayRGB+','+overlay+'),rgba('+overlayRGB+','+overlay+')),url('+JSON.stringify(raw)+')':'linear-gradient('+ (t.backgroundColor||'#18202c') +','+(t.backgroundColor||'#050505')+')';}
+ const layoutKeys=['home','features','settings'],layout=t.screenLayouts&&t.screenLayouts[layoutKeys[themePreviewPage]]||{};p.style.transform='translate('+Number(layout.x||0)+'px,'+Number(layout.y||0)+'px) scale('+Math.max(.5,Math.min(1.5,Number(layout.scale||100)/100))+')';p.style.transformOrigin='center center';p.style.width=Number(layout.width)>0?Math.min(1000,Number(layout.width))+'px':'';
+ p.style.backgroundSize='cover';p.style.backgroundPosition='center';
+ const tabNames=[t.tabHome||'Trang chủ',t.tabFeatures||'Tính năng',t.tabSettings||'Cài đặt','Info'];
+ const tabBar=document.getElementById('previewTabs');
+ tabBar.style.cssText='background:'+(t.tabBarColor||t.backgroundColor||'#000000')+';border-top:1px solid '+(t.tabBarBorderColor||border)+';color:'+text;
+ const navIcons=['⌂','▦','⚙','ⓘ'];
+ tabBar.innerHTML=tabNames.map((name,i)=>'<button type="button" class="'+(i===themePreviewPage?'active':'')+'" onclick="setThemePreviewPage('+i+')" aria-label="'+escapeHTML(name)+'"><span class="nav-icon">'+navIcons[i]+'</span><span>'+escapeHTML(name)+'</span></button>').join('');
+ const heading='<div style="font-size:20px;font-weight:900;color:'+text+';letter-spacing:1px">'+escapeHTML(t.title||'TIENDAT')+'</div><div style="font-size:9px;color:'+muted+';margin-bottom:12px">'+escapeHTML(t.subtitle||'PATCH CONTROL CENTER')+'</div>';
+ const card=(html)=>'<div style="'+cardStyle+'">'+html+'</div>';
+ const categoryCard=(name,note,ico)=>'<button type="button" onclick="setThemeFeatureScreen(2,'+JSON.stringify(name)+')" style="'+cardStyle+';flex:1;min-width:0;height:120px;box-sizing:border-box;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:10px"><span style="font-size:22px;color:'+icon+'">'+ico+'</span><span style="min-width:0"><b>'+name+'</b><small style="display:block;color:'+muted+';overflow:hidden">'+escapeHTML(note||'Danh sách Patch và hướng dẫn')+'</small></span></button>';
+ if(themePreviewPage===0){
+   let html=heading;
+   if(t.announcementEnabled&&t.announcement)html+=card('<b style="color:'+accent+'">📢 THÔNG BÁO</b><div style="margin-top:5px">'+escapeHTML(t.announcement)+'</div>');
+   const homeParts={
+     status:t.showDeviceStatus?card('<b>DEVICE STATUS</b><div style="color:'+muted+';font-size:11px;margin-top:8px">iOS　18.4.1</div><div style="color:'+muted+';font-size:11px">Device　iPhone</div><div style="color:#22c55e;font-size:11px">Support　SUPPORTED</div><div style="color:'+muted+';font-size:11px">License　ĐANG HOẠT ĐỘNG</div>'):'',
+     launch:t.showLaunchGame?card('<b>LAUNCH GAME</b><div style="margin:7px 0;color:'+muted+'">'+escapeHTML(t.gameTitle||'Free Fire VN')+' · '+escapeHTML(t.gameBundleLabel||'com.garena.ffvn')+'</div><div style="'+buttonStyle+'">MỞ GAME　↗</div>'):'',
+     clean:t.showCleaner?card('<span style="color:'+icon+'">♲</span>　Clean Cache &amp; Temp'):'',
+     footer:t.showSystemFooter?card('<div style="font-size:10px;color:'+muted+'">● SISTEMA PRONTO　　TIENDAT • PRONTO</div><div style="font-size:10px;margin-top:7px">Developed by TienDat</div><div style="font-size:10px">Zalo TienDat</div>'):''
+   };
+   (Array.isArray(t.order)?t.order:['status','launch','clean','footer']).forEach(key=>{if(homeParts[key])html+=homeParts[key];});
+   body.innerHTML=html;
+ }else if(themePreviewPage===1){
+   let html=heading;
+   if(themeFeatureScreen===0){
+     if(t.showGameCard!==false)html+='<button type="button" onclick="setThemeFeatureScreen(1)" style="'+cardStyle+';width:100%;text-align:left;display:flex;align-items:center;gap:8px;color:'+text+'"><span style="font-size:24px;color:'+icon+'">🔥</span><span style="flex:1"><b>'+escapeHTML(t.gameTitle||'Free Fire VN')+'</b><small style="display:block;color:'+muted+'">'+escapeHTML(t.gameBundleLabel||'com.garena.ffvn')+'</small></span>›</button>';
+   }else if(themeFeatureScreen===1){
+     html+='<button type="button" onclick="setThemeFeatureScreen(0)" style="background:transparent;color:'+text+';border:0;padding:4px 0">‹ Quay lại</button><div style="font-size:14px;font-weight:800;margin:8px 0">CHỨC NĂNG</div><div style="display:flex;gap:6px;align-items:stretch">';
+     if(t.showAimCategory)html+=categoryCard('AIM',t.patchAimNote,'◎');
+     if(t.showModCategory)html+=categoryCard('MOD',t.patchModNote,'⌘');
+     if(t.showLocationCategory)html+=categoryCard('ĐỊNH VỊ',t.patchLocationNote,'⌖');
+     html+='</div>';
+   }else{
+     html+='<button type="button" onclick="setThemeFeatureScreen(1)" style="background:transparent;color:'+text+';border:0;padding:4px 0">‹ Danh mục</button><div style="font-size:14px;font-weight:800;margin:8px 0">'+escapeHTML(themeFeatureCategory)+'</div>';
+     html+=card('<div style="display:flex;align-items:center;gap:8px"><span style="color:'+icon+';font-size:20px">◎</span><b style="flex:1">Chams</b>'+switchHTML(false)+'</div>');
+     html+=card('<div style="display:flex;align-items:center;gap:8px"><span style="color:'+icon+';font-size:20px">◎</span><b style="flex:1">Patch đang bật</b>'+switchHTML(true)+'</div>');
+     html+=card('<div style="font-size:10px;color:'+muted+'">Danh sách Patch được lấy từ máy chủ khi ứng dụng tải dữ liệu</div>');
+   }
+   body.innerHTML=html;
+ }else if(themePreviewPage===3){
+   body.innerHTML=heading+card('<b>'+escapeHTML(t.infoTitle||'Giới thiệu ứng dụng')+'</b><div style="font-size:11px;color:'+muted+';margin-top:8px">'+escapeHTML(t.infoDescription||'Thông tin và hỗ trợ ứng dụng')+'</div><div style="font-size:10px;color:'+muted+';margin-top:8px">'+escapeHTML(t.infoVersion||'')+'</div><div style="font-size:11px;margin-top:8px">Developed by '+escapeHTML(t.infoDeveloper||'TienDat')+'</div>')+'<div style="'+buttonStyle+';margin-top:10px">'+escapeHTML(t.infoContactLabel||'LIÊN HỆ')+'</div>';
+ }else if(themePreviewPage>=4){
+   body.innerHTML=heading;
+ }else{
+   body.innerHTML=heading+
+    card('<b>TIENDAT IPA</b><div style="color:'+muted+';font-size:11px;margin-top:4px">Phiên bản 2.0</div>')+
+    card('<b>ÂM THANH</b><div style="display:flex;justify-content:space-between;margin-top:10px">Nhạc nền　<span>'+ (t.musicEnabled?'●':'○') +'</span></div>')+
+    card('<b>GIAO DIỆN</b><div style="color:'+muted+';margin-top:8px">Sáng　 Tối　 Theo hệ thống</div>')+
+    card('<b>HỆ THỐNG &amp; BẢO MẬT</b><div style="color:'+muted+';font-size:11px;margin-top:8px">Trạng thái hỗ trợ · License · Nhật ký</div>')+
+    card('<b>THIẾT BỊ</b><div style="color:'+muted+';font-size:11px;margin-top:8px">Model phần cứng · Phiên bản iOS</div>');
+ }
+
+ studioRenderElements();
+ attachVisualEditor();
+ studioRenderLayers();
+}
+
+let studioDocument={screens:[{id:'home',name:'Trang chủ',elements:[]},{id:'features',name:'Tính năng',elements:[]},{id:'settings',name:'Cài đặt',elements:[]}]};
+let studioSelectedId=null;
+function studioExportJSON(){
+ const theme=readThemeConfig();
+ const payload={schemaVersion:1,appName:'IpaProxy',theme:{appearance:'dark',accent:theme.accent||'#59B8FF',background:theme.backgroundColor||'#090C14',surface:theme.cardColor||'#131724',cornerRadius:theme.cardCornerRadius||18},studioDocument:studioDocument};
+ const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json;charset=utf-8'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ipaproxy-design.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
+async function studioImportJSON(input){
+ const file=input&&input.files&&input.files[0];if(!file)return;
+ try{
+  if(file.size>2*1024*1024)throw Error('File JSON tối đa 2 MB.');
+  const data=JSON.parse(await file.text()),source=data.studioDocument||data;
+  if(!Array.isArray(source.screens)||source.screens.length<1||source.screens.length>30)throw Error('JSON phải có từ 1 đến 30 màn hình.');
+  const allowed=['text','button','card','image','spacer'];
+  const screens=source.screens.map((screen,index)=>{
+   if(!screen||!Array.isArray(screen.elements)||screen.elements.length>100)throw Error('Mỗi màn hình tối đa 100 thành phần.');
+   return {id:String(screen.id||('screen_'+index)).slice(0,80),name:String(screen.name||('Màn hình '+(index+1))).slice(0,40),elements:screen.elements.map((el,i)=>{
+    if(!el||!allowed.includes(el.type))throw Error('Loại thành phần JSON không hợp lệ.');
+    const url=String(el.url||'');if(url&&!url.startsWith('https://'))throw Error('URL ảnh phải dùng HTTPS.');
+    const num=(v,d,min,max)=>Math.max(min,Math.min(max,Number.isFinite(Number(v))?Number(v):d));
+    return {id:String(el.id||('element_'+i)).slice(0,80),type:el.type,text:String(el.text||'').slice(0,500),url,fontSize:num(el.fontSize,15,8,48),color:String(el.color||'#FFFFFF').slice(0,32),background:String(el.background||'transparent').slice(0,32),action:String(el.action||'').slice(0,300),alignment:['leading','center','trailing'].includes(el.alignment)?el.alignment:'leading',padding:num(el.padding,12,0,64),radius:num(el.radius,12,0,64),width:num(el.width,0,0,1000),height:num(el.height,0,0,1200),opacity:num(el.opacity,1,0,1)};
+   })};
+  });
+  studioDocument={screens};themePreviewPage=0;studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();
+  alert('Đã nhập '+screens.length+' màn hình từ JSON. Nhấn Lưu bản nháp hoặc Xuất bản để lưu cấu hình.');
+ }catch(e){alert('Không nhập được JSON: '+e.message);}
+ finally{input.value='';}
+}
+function studioCurrentScreen(){return studioDocument.screens[Math.max(0,themePreviewPage)]||null;}
+function studioRenameScreen(){
+ const screen=studioCurrentScreen();if(!screen)return;
+ const name=prompt('Tên màn hình mới:',screen.name);if(name===null)return;
+ const clean=name.trim().slice(0,40);if(!clean){alert('Tên màn hình không được để trống.');return;}
+ screen.name=clean;previewTheme();studioRenderLayers();
+}
+function studioDeleteScreen(){
+ if(studioDocument.screens.length<=1){alert('Phải giữ lại ít nhất một màn hình.');return;}
+ const screen=studioCurrentScreen();if(!screen)return;
+ if(['home','features','settings'].includes(screen.id)){alert('Không thể xóa 3 màn hình chính của ứng dụng.');return;}
+ if(!confirm('Xóa màn hình "'+screen.name+'" và toàn bộ thành phần bên trong?'))return;
+ studioDocument.screens=studioDocument.screens.filter(x=>x.id!==screen.id);
+ themePreviewPage=Math.max(0,Math.min(themePreviewPage,studioDocument.screens.length-1));
+ studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();
+}
+function studioMoveElement(id,direction){
+ const screen=studioCurrentScreen();if(!screen)return;
+ const from=screen.elements.findIndex(x=>x.id===id),to=from+direction;
+ if(from<0||to<0||to>=screen.elements.length)return;
+ const [item]=screen.elements.splice(from,1);screen.elements.splice(to,0,item);
+ previewTheme();studioRenderLayers();studioRenderInspector();
+}
+function studioAddScreen(){
+ const id='screen_'+Date.now();
+ studioDocument.screens.push({id,name:'Màn hình '+(studioDocument.screens.length+1),elements:[]});
+ themePreviewPage=studioDocument.screens.length-1;themeFeatureScreen=0;studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();
+}
+function studioAddElement(type){
+ const screen=studioCurrentScreen();if(!screen)return;
+ const defaults={text:{text:'Văn bản mới',fontSize:16,color:'#ffffff',background:'transparent'},button:{text:'Nút mới',fontSize:14,color:'#ffffff',background:'#2563eb',action:'home'},card:{text:'Thẻ nội dung',fontSize:15,color:'#ffffff',background:'#1f2937'},image:{text:'',url:'',fontSize:14,color:'#ffffff',background:'#111827'},spacer:{text:'Khoảng trống',fontSize:12,color:'#ffffff',background:'transparent'}};
+ const el={id:'el_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),type,...defaults[type],radius:12,padding:12,alignment:'leading',width:0,height:0,opacity:1};
+ screen.elements.push(el);studioSelectedId=el.id;previewTheme();studioRenderLayers();studioRenderInspector();
+}
+function studioRenderLayers(){
+ const root=document.getElementById('studioLayers');if(!root)return;root.replaceChildren();
+ studioDocument.screens.forEach((screen,index)=>{
+  const sb=document.createElement('button');sb.textContent='▣ '+screen.name+(index===themePreviewPage?' · ĐANG XEM':'');sb.className=index===themePreviewPage?'active':'';sb.onclick=()=>{themePreviewPage=index;studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();};root.append(sb);
+  if(index===themePreviewPage)screen.elements.forEach((el,layerIndex)=>{
+   const wrap=document.createElement('div');wrap.className='studio-layer-row';
+   const b=document.createElement('button');b.textContent=(el.type==='text'?'T':el.type==='button'?'▭':el.type==='image'?'▧':el.type==='spacer'?'↕':'▢')+' '+(el.text||el.type);b.className=el.id===studioSelectedId?'active':'';b.onclick=()=>{studioSelectedId=el.id;studioRenderLayers();studioRenderInspector();studioMarkCanvasSelection();};
+   const up=document.createElement('button');up.type='button';up.className='secondary';up.textContent='↑';up.disabled=layerIndex===0;up.onclick=()=>studioMoveElement(el.id,-1);
+   const down=document.createElement('button');down.type='button';down.className='secondary';down.textContent='↓';down.disabled=layerIndex===screen.elements.length-1;down.onclick=()=>studioMoveElement(el.id,1);
+   wrap.append(b,up,down);root.append(wrap);
+  });
+ });
+}
+function studioRenderInspector(){
+ const root=document.getElementById('studioInspector');if(!root)return;
+ const screen=studioCurrentScreen(),el=screen?.elements.find(x=>x.id===studioSelectedId);root.replaceChildren();
+ if(!el){root.textContent='Chọn một thành phần trên màn hình iPhone hoặc trong danh sách lớp.';return;}
+ const fields=[['text','Nội dung','text'],['url','URL ảnh HTTPS','url'],['fontSize','Cỡ chữ','number'],['padding','Khoảng đệm','number'],['radius','Bo góc','number'],['width','Chiều rộng (0 = tự động)','number'],['height','Chiều cao (0 = tự động)','number'],['opacity','Độ mờ (0–1)','number'],['color','Màu chữ','color'],['background','Màu nền','text']];
+ fields.forEach(([key,label,type])=>{if(key==='url'&&el.type!=='image')return;const l=document.createElement('label');l.textContent=label;const input=document.createElement('input');input.type=type;input.value=el[key]??(type==='color'?'#ffffff':'');if(type==='number'){input.step='0.05';input.min=key==='opacity'?0:0;if(key==='opacity')input.max=1;}input.oninput=()=>{el[key]=type==='number'?Number(input.value):input.value;studioRenderCanvas();};l.append(input);root.append(l);});
+ const alignLabel=document.createElement('label');alignLabel.textContent='Căn nội dung';const align=document.createElement('select');[['leading','Trái'],['center','Giữa'],['trailing','Phải']].forEach(([v,n])=>{const o=document.createElement('option');o.value=v;o.textContent=n;align.append(o);});align.value=el.alignment||'leading';align.onchange=()=>{el.alignment=align.value;studioRenderCanvas();};alignLabel.append(align);root.append(alignLabel);
+ if(el.type==='button'){const l=document.createElement('label');l.textContent='Hành động khi nhấn';const input=document.createElement('input');input.type='text';input.placeholder='home / features / settings / info / screen:id / url:https://...';input.value=el.action||'home';input.oninput=()=>{el.action=input.value;};l.append(input);root.append(l);}
+ const del=document.createElement('button');del.className='danger';del.textContent='Xóa thành phần';del.onclick=()=>{const i=screen.elements.findIndex(x=>x.id===el.id);if(i>=0)screen.elements.splice(i,1);studioSelectedId=null;previewTheme();studioRenderLayers();studioRenderInspector();};root.append(del);
+}
+function studioRenderCanvas(){
+ const body=document.getElementById('previewPageBody');if(!body)return;
+ body.querySelectorAll('[data-studio-id]').forEach(node=>{const el=studioCurrentScreen()?.elements.find(x=>x.id===node.dataset.studioId);if(el)studioStyleNode(node,el);});
+}
+function studioStyleNode(node,el){
+ const align=el.alignment==='center'?'center':el.alignment==='trailing'?'right':'left';
+ node.style.cssText='display:block;box-sizing:border-box;margin:8px 0;padding:'+Math.max(0,Number(el.padding)||0)+'px;border-radius:'+Math.max(0,Number(el.radius)||0)+'px;color:'+el.color+';background:'+el.background+';font-size:'+Math.max(8,Math.min(48,Number(el.fontSize)||14))+'px;min-height:'+(el.type==='spacer'?Math.max(24,Number(el.height)||32)+'px':'0')+';width:'+(Number(el.width)>0?Math.min(600,Number(el.width))+'px':'100%')+';height:'+(Number(el.height)>0?Math.min(800,Number(el.height))+'px':'auto')+';opacity:'+Math.max(0,Math.min(1,Number(el.opacity??1)))+';text-align:'+align;
+ if(el.type==='image'&&el.url&&el.url.startsWith('https://')){node.replaceChildren();const img=document.createElement('img');img.src=el.url;img.alt='Ảnh';img.style.cssText='width:100%;height:100%;max-height:180px;object-fit:cover;border-radius:8px';node.append(img);}
+ else node.textContent=el.type==='spacer'?' ':el.text||'';
+ node.classList.toggle('studio-active',el.id===studioSelectedId);
+}
+function studioRenderElements(){
+ const body=document.getElementById('previewPageBody');if(!body)return;
+ const screen=studioCurrentScreen();if(!screen)return;
+ screen.elements.forEach(el=>{
+  const node=document.createElement(el.type==='button'?'button':'div');node.dataset.studioId=el.id;node.className='studio-canvas-item';studioStyleNode(node,el);
+  node.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();studioSelectedId=el.id;studioRenderLayers();studioRenderInspector();studioMarkCanvasSelection();});
+  body.append(node);
+ });
+}
+function studioMarkCanvasSelection(){studioRenderCanvas();}
+
+let visualSelectedElement=null,visualSelectedKey='',visualDragState=null;
+function visualComponentKey(el,index){
+ const tx=(el.innerText||el.textContent||'').toLowerCase();
+ if(themePreviewPage===0){
+  if(index===0)return 'home.header';
+  if(tx.includes('device status'))return 'home.status';
+  if(tx.includes('launch game'))return 'home.launch';
+  if(tx.includes('clean cache'))return 'home.clean';
+  if(tx.includes('developed by'))return 'home.footer';
+  return 'home.announcement';
+ }
+ if(themePreviewPage===1){
+  if(themeFeatureScreen===0)return index===0?'features.header':'features.gameCard';
+  if(themeFeatureScreen===1){
+   if(index===0)return 'features.header';
+   if(tx.includes('aim'))return 'features.aim';
+   if(tx.includes('mod'))return 'features.mod';
+   if(tx.includes('định vị'))return 'features.location';
+   return 'features.patchList';
+  }
+  return index===0?'features.header':'features.patchList';
+ }
+ if(index===0)return 'settings.header';
+ if(tx.includes('âm thanh'))return 'settings.audio';
+ if(tx.includes('giao diện'))return 'settings.customize';
+ if(tx.includes('hệ thống'))return 'settings.security';
+ if(tx.includes('thiết bị'))return 'settings.device';
+ return 'settings.customize';
+}
+function visualLayoutInput(key,field){
+ return document.querySelector('[data-component="'+key+'"][data-component-field="'+field+'"]');
+}
+function attachVisualEditor(){
+ const body=document.getElementById('previewPageBody');if(!body)return;
+ const children=[...body.children];
+ children.forEach((el,index)=>{
+  const key=visualComponentKey(el,index);
+  el.dataset.visualKey=key;
+  const x=Number(visualLayoutInput(key,'x')?.value||0),y=Number(visualLayoutInput(key,'y')?.value||0);
+  const scale=Number(visualLayoutInput(key,'scale')?.value||100);
+  el.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.5,Math.min(1.5,scale/100))+')';
+  el.style.transformOrigin='top left';
+  el.addEventListener('pointerdown',startVisualDrag);
+  el.addEventListener('pointerup',endVisualDrag);
+  el.addEventListener('pointercancel',endVisualDrag);
+  el.addEventListener('click',()=>selectVisualElement(el),true);
+ });
+}
+function selectVisualElement(el){
+ if(visualSelectedElement)visualSelectedElement.classList.remove('visual-selected');
+ visualSelectedElement=el;visualSelectedKey=el.dataset.visualKey||'';
+ el.classList.add('visual-selected');
+ const names={'home.header':'Tiêu đề trang chủ','home.status':'Trạng thái thiết bị','home.launch':'Mở game','home.clean':'Dọn dẹp','home.footer':'Chân trang','home.announcement':'Thông báo','features.header':'Tiêu đề chức năng','features.gameCard':'Thẻ game','features.aim':'Danh mục AIM','features.mod':'Danh mục MOD','features.location':'Danh mục Định vị','features.patchList':'Danh sách Patch','settings.header':'Tiêu đề cài đặt','settings.audio':'Âm thanh','settings.customize':'Tùy chỉnh giao diện','settings.security':'Hệ thống & bảo mật','settings.device':'Thiết bị'};
+ document.getElementById('visualSelection').textContent='Đang chọn: '+(names[visualSelectedKey]||visualSelectedKey)+' · Kéo để di chuyển';
+ const inspector=document.getElementById('visualInspector');
+ if(inspector){for(const field of ['x','y','scale','width']){const input=inspector.querySelector('[data-visual-field="'+field+'"]'),source=visualLayoutInput(visualSelectedKey,field);if(input)input.value=source?source.value:(field==='scale'?100:0);}}
+
+}
+function startVisualDrag(event){
+ if(event.button!==undefined&&event.button!==0)return;
+ const el=event.currentTarget;selectVisualElement(el);
+ const rect=el.getBoundingClientRect();
+ const x=Number(visualLayoutInput(el.dataset.visualKey,'x')?.value||0),y=Number(visualLayoutInput(el.dataset.visualKey,'y')?.value||0);
+ visualDragState={el,startX:event.clientX,startY:event.clientY,baseX:x,baseY:y,moved:false};
+ el.setPointerCapture?.(event.pointerId);
+}
+function moveVisualDrag(event){
+ if(!visualDragState)return;
+ const d=visualDragState,dx=event.clientX-d.startX,dy=event.clientY-d.startY;
+ if(Math.abs(dx)+Math.abs(dy)>3)d.moved=true;
+ const x=Math.round(d.baseX+dx),y=Math.round(d.baseY+dy);
+ d.el.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.5,Math.min(1.5,Number(visualLayoutInput(d.el.dataset.visualKey,'scale')?.value||100)/100))+')';
+ const xi=visualLayoutInput(d.el.dataset.visualKey,'x'),yi=visualLayoutInput(d.el.dataset.visualKey,'y');
+ if(xi){xi.value=x;xi.dispatchEvent(new Event('input',{bubbles:true}));}
+ if(yi){yi.value=y;yi.dispatchEvent(new Event('input',{bubbles:true}));}
+}
+function endVisualDrag(){visualDragState=null;}
+document.addEventListener('pointermove',moveVisualDrag,{passive:true});
+function applyVisualInspector(){
+ if(!visualSelectedKey)return;
+ const el=visualSelectedElement;
+ for(const field of ['x','y','scale','width']){
+  const input=document.querySelector('#visualInspector [data-visual-field="'+field+'"]');
+  const source=visualLayoutInput(visualSelectedKey,field);
+  if(source&&input){source.value=input.value;source.dispatchEvent(new Event('input',{bubbles:true}));}
+ }
+ if(el){const x=Number(visualLayoutInput(visualSelectedKey,'x')?.value||0),y=Number(visualLayoutInput(visualSelectedKey,'y')?.value||0),scale=Number(visualLayoutInput(visualSelectedKey,'scale')?.value||100);el.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(.5,Math.min(1.5,scale/100))+')';}
+}
+function resetVisualSelection(){
+ if(!visualSelectedKey)return;
+ for(const field of ['x','y']){const input=visualLayoutInput(visualSelectedKey,field);if(input){input.value=0;input.dispatchEvent(new Event('input',{bubbles:true}));}}
+ previewTheme();
+}
+function hexRGB(hex){const h=String(hex||'#ffffff').replace('#','');const n=parseInt(h,16)||0xffffff;return ((n>>16)&255)+','+((n>>8)&255)+','+(n&255);}
+function escapeHTML(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+window.setThemePreviewPage=setThemePreviewPage;
+window.setThemeFeatureScreen=setThemeFeatureScreen;
+
 function setThemeEditorMode(mode){document.getElementById('themeDesignPanel').classList.toggle('hidden',mode!=='design');document.getElementById('themeStylePanel').classList.toggle('hidden',mode!=='style');}
 async function loadTheme(){try{const j=await api('/admin/api/theme');fillThemeConfig(j.draft||j.published||{});document.getElementById('themeStatus').textContent=j.hasDraft?'Có bản nháp':'Đã tải cấu hình';}catch(e){document.getElementById('themeStatus').textContent='Lỗi tải: '+e.message;}}
 async function loadThemeHistory(){const box=document.getElementById('themeHistory');try{const j=await api('/admin/api/theme/history');box.replaceChildren();if(!j.history.length){box.textContent='Chưa có phiên bản cũ.';return;}j.history.forEach(item=>{const row=document.createElement('div');row.style.cssText='display:flex;gap:8px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid #e5e7eb';const info=document.createElement('span');info.textContent='v'+item.version+' · '+new Date(item.publishedAt*1000).toLocaleString('vi-VN')+(item.rollbackOf?' · rollback từ v'+item.rollbackOf:'');const btn=document.createElement('button');btn.className='secondary';btn.textContent='Khôi phục';btn.onclick=async()=>{if(!confirm('Khôi phục cấu hình v'+item.version+'? Hệ thống sẽ tạo phiên bản mới.'))return;try{const result=await api('/admin/api/theme','POST',{action:'rollback',version:item.version});document.getElementById('themeStatus').textContent='Đã rollback thành v'+result.publishedVersion;await loadTheme();await loadThemeHistory();alert('Đã khôi phục cấu hình. App sẽ nhận ở lần đồng bộ tiếp theo.');}catch(e){alert('Rollback lỗi: '+e.message);}};row.append(info,btn);box.appendChild(row);});}catch(e){box.textContent='Lỗi tải lịch sử: '+e.message;}}window.loadThemeHistory=loadThemeHistory;async function saveTheme(publish){try{const t=readThemeConfig();for(const key of ['homeBackgroundURL','featuresBackgroundURL','settingsBackgroundURL'])if(t[key]&&!t[key].toLowerCase().startsWith('https://'))throw Error('Ảnh/video nền phải dùng HTTPS');for(const [u,k] of [['homeBackgroundURL','homeBackgroundType'],['featuresBackgroundURL','featuresBackgroundType'],['settingsBackgroundURL','settingsBackgroundType']])if(t[k]==='video'&&t[u]&&!/\.mp4(?:$|[?#])/i.test(t[u]))throw Error('Video nền cần URL MP4');const j=await api('/admin/api/theme','POST',{action:publish?'publish':'draft',theme:t});document.getElementById('themeStatus').textContent=publish?'Đã xuất bản phiên bản '+j.publishedVersion:'Đã lưu bản nháp';alert(publish?'Đã xuất bản giao diện.':'Đã lưu bản nháp.');}catch(e){alert('Lỗi: '+e.message);}}
 window.loadTheme=loadTheme;window.saveTheme=saveTheme;window.loadThemeHistory=loadThemeHistory;window.previewTheme=previewTheme;window.setThemeEditorMode=setThemeEditorMode;
+async function loadLicenseUIConfig(){
+  for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Đang tải...';
+  try{
+    const j=await api('/admin/api/ui-config');
+    const c=j.config||{};
+    for(const key of ['loadVideoURL','loadImageURL','loadLogoURL','keyVideoURL','keyImageURL','keyLogoURL'])document.getElementById(key).value=c[key]||'';
+    const values={loadOverlayOpacity:c.loadOverlayOpacity??0.32,keyOverlayOpacity:c.keyOverlayOpacity??0.12,keyCardOpacity:c.keyCardOpacity??0.10};
+    for(const [key,value] of Object.entries(values)){document.getElementById(key).value=value;document.getElementById(key+'Value').value=String(value);}
+    for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Đã tải cấu hình.';
+  }catch(e){for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Lỗi tải: '+e.message;}
+}
+async function saveLicenseUIConfig(){
+  const config={};
+  for(const key of ['loadVideoURL','loadImageURL','loadLogoURL','keyVideoURL','keyImageURL','keyLogoURL'])config[key]=document.getElementById(key).value.trim();
+  for(const key of ['loadOverlayOpacity','keyOverlayOpacity','keyCardOpacity'])config[key]=Number(document.getElementById(key).value);
+  for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Đang lưu...';
+  try{
+    await api('/admin/api/ui-config','PUT',config);
+    for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Đã lưu. App nhận cấu hình ở lần đồng bộ tiếp theo.';
+  }catch(e){for(const id of ['loadUIStatus','keyUIStatus'])document.getElementById(id).textContent='Lỗi lưu: '+e.message;}
+}
+window.loadLicenseUIConfig=loadLicenseUIConfig;
+window.saveLicenseUIConfig=saveLicenseUIConfig;
 window.copyNewKey=copyNewKey;
 
 try{showTab(sessionStorage.getItem('ipa_admin_tab')||'system');}catch{showTab('system');}
@@ -2600,60 +3452,73 @@ async function handle(req, env) {
     const raw = url.searchParams.get("url") || "";
     let mediaURL;
     try { mediaURL = new URL(raw); } catch { return json({error:"invalid_media_url"},400); }
-
-    // Theme videos are stored as assets in a private GitHub repository.
-    // Validate the canonical release URL, then resolve/download the asset
-    // through the authenticated GitHub API instead of fetching browser_download_url anonymously.
-    const repoParts = ghRepo(env).split("/");
-    const pathParts = mediaURL.pathname.split("/").filter(Boolean);
-    let decodedParts;
-    try { decodedParts = pathParts.map(part => decodeURIComponent(part)); }
-    catch { return json({error:"invalid_media_url"},400); }
-    if (
-      mediaURL.protocol !== "https:" ||
-      mediaURL.hostname !== "github.com" ||
-      mediaURL.port ||
-      mediaURL.username ||
-      mediaURL.password ||
-      decodedParts.length !== 6 ||
-      decodedParts[0].toLowerCase() !== repoParts[0].toLowerCase() ||
-      decodedParts[1].toLowerCase() !== repoParts[1].toLowerCase() ||
-      decodedParts[2] !== "releases" ||
-      decodedParts[3] !== "download" ||
-      !/^theme-bg-[0-9a-f-]{36}$/i.test(decodedParts[4]) ||
-      !/\.mp4$/i.test(decodedParts[5] || "")
-    ) {
+    const expectedPath = `/${ghRepo(env)}/releases/download/`;
+    if (mediaURL.protocol !== "https:" || mediaURL.hostname !== "github.com" ||
+        mediaURL.username || mediaURL.password || mediaURL.port ||
+        mediaURL.search || mediaURL.hash || !mediaURL.pathname.startsWith(expectedPath)) {
       return json({error:"media_url_not_allowed"},400);
     }
 
-    const tag = decodedParts[4];
-    const filename = decodedParts[5];
-    const releaseResponse = await fetch(
-      `https://api.github.com/repos/${ghRepo(env)}/releases/tags/${encodeURIComponent(tag)}`,
-      { headers: await ghHeaders(env) }
-    );
-    if (releaseResponse.status === 404) return json({error:"media_release_not_found"},404);
+    // This public proxy is exclusively for assets created by the Admin theme
+    // uploader. Never use the Worker GitHub token to proxy arbitrary private
+    // release assets (Patch, Replacement, IPA, or other repository files).
+    const assetPath = mediaURL.pathname.slice(expectedPath.length);
+    const pathParts = assetPath.split("/");
+    if (pathParts.length !== 2 || !pathParts[0] || !pathParts[1]) {
+      return json({error:"invalid_media_asset_path"},400);
+    }
+    let tag, assetName;
+    try {
+      tag = decodeURIComponent(pathParts[0]);
+      assetName = decodeURIComponent(pathParts[1]);
+    } catch {
+      return json({error:"invalid_media_asset_path"},400);
+    }
+    if (!/^theme-bg-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tag) ||
+        !/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/.test(assetName) ||
+        !/\.(?:jpe?g|png|webp|mp4|mp3)$/i.test(assetName)) {
+      return json({error:"theme_media_asset_not_allowed"},403);
+    }
+
+    let releaseResponse;
+    try {
+      releaseResponse = await fetch(
+        `https://api.github.com/repos/${ghRepo(env)}/releases/tags/${encodeURIComponent(tag)}`,
+        {headers: await ghHeaders(env)}
+      );
+    } catch {
+      return json({error:"github_release_unavailable"},502);
+    }
     if (!releaseResponse.ok) {
-      console.error("theme-media-release-lookup-failed", releaseResponse.status);
-      return json({error:"media_release_lookup_failed"},502);
+      return json({error:"github_release_lookup_failed",status:releaseResponse.status},502);
     }
     const release = await releaseResponse.json();
-    const asset = Array.isArray(release.assets)
-      ? release.assets.find(item => item.name === filename)
-      : null;
-    if (!asset || !Number.isSafeInteger(Number(asset.id))) return json({error:"media_asset_not_found"},404);
+    const asset = (release.assets || []).find(item => item.name === assetName);
+    if (!asset) return json({error:"github_media_asset_not_found"},404);
+    if (!Number.isSafeInteger(Number(asset.size)) || Number(asset.size) < 1 || Number(asset.size) > 90 * 1024 * 1024) {
+      return json({error:"theme_media_asset_size_invalid"},403);
+    }
 
-    const downloadHeaders = await ghHeaders(env, "application/octet-stream");
+    const mediaType = /\.(?:jpe?g)$/i.test(assetName) ? "image/jpeg"
+      : /\.png$/i.test(assetName) ? "image/png"
+      : /\.webp$/i.test(assetName) ? "image/webp"
+      : /\.mp4$/i.test(assetName) ? "video/mp4" : "audio/mpeg";
+    const assetHeaders = new Headers(await ghHeaders(env,"application/octet-stream"));
     const range = req.headers.get("Range");
-    if (range) downloadHeaders["Range"] = range;
-    downloadHeaders["Accept-Encoding"] = "identity";
-    const upstream = await fetch(
-      `https://api.github.com/repos/${ghRepo(env)}/releases/assets/${Number(asset.id)}`,
-      { method:"GET", headers:downloadHeaders, redirect:"follow" }
-    );
+    if (range) assetHeaders.set("Range",range);
+    assetHeaders.set("Accept-Encoding","identity");
+
+    let upstream;
+    try {
+      upstream = await fetch(
+        `https://api.github.com/repos/${ghRepo(env)}/releases/assets/${asset.id}`,
+        {method:"GET",headers:assetHeaders,redirect:"follow"}
+      );
+    } catch {
+      return json({error:"github_media_download_failed"},502);
+    }
     if (!upstream.ok && upstream.status !== 206) {
-      console.error("theme-media-download-failed", upstream.status);
-      return new Response(null,{status:upstream.status === 416 ? 416 : 502});
+      return json({error:"github_media_download_failed",status:upstream.status},502);
     }
 
     const responseHeaders = new Headers();
@@ -2661,12 +3526,18 @@ async function handle(req, env) {
       const value = upstream.headers.get(key);
       if (value) responseHeaders.set(key,value);
     }
-    responseHeaders.set("Content-Type", asset.content_type || "video/mp4");
-    responseHeaders.set("Content-Disposition", "inline");
-    responseHeaders.set("Cache-Control", "public, max-age=3600");
-    responseHeaders.set("Access-Control-Allow-Origin", "*");
-    responseHeaders.set("Accept-Ranges", "bytes");
+    responseHeaders.set("Content-Type",mediaType);
+    responseHeaders.set("Content-Disposition","inline");
+    responseHeaders.set("Cache-Control","private, max-age=3600");
+    responseHeaders.set("Access-Control-Allow-Origin","*");
     return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
+  }
+
+  if (path === "/v1/ui-config" && method === "GET") {
+    const row = await env.DB.prepare("SELECT config_json FROM ui_config WHERE id='default'").first();
+    let config = {};
+    try { config = row?.config_json ? JSON.parse(row.config_json) : {}; } catch {}
+    return json({ok:true,config});
   }
 
   if (path === "/v2/theme" && method === "GET") {
@@ -2699,7 +3570,11 @@ async function handle(req, env) {
     "/v2/patches",
     "/v2/patch/authorize-download",
     "/v2/patch/download",
-    "/v2/patch/authorize-apply"
+    "/v2/patch/authorize-apply",
+    "/v2/replacement-files",
+    "/v2/replacement/authorize-download",
+    "/v2/replacement/authorize-apply",
+    "/v2/replacement/download"
   ];
   if (publicPaths.includes(path)) {
     const state = await getServerMode(env);
@@ -2714,10 +3589,49 @@ async function handle(req, env) {
   if (path === "/v2/patch/authorize-download" && method === "POST") return authorizeDownload(req, env);
   if (path === "/v2/patch/download" && method === "GET") return downloadPatch(req, env);
   if (path === "/v2/patch/authorize-apply" && method === "POST") return authorizePatchApply(req, env);
+  if (path === "/v2/replacement-files" && method === "GET") return listReplacementFiles(req, env);
+  if (path === "/v2/replacement/authorize-download" && method === "POST") return authorizeReplacementDownload(req, env);
+  if (path === "/v2/replacement/authorize-apply" && method === "POST") return authorizeReplacementApply(req, env);
+  if (path === "/v2/replacement/download" && method === "GET") return downloadReplacementFile(req, env);
 
   if (path.startsWith("/admin/api/")) {
     if (!(await admin(req, env))) return json({ error: "unauthorized" }, 401);
 
+    if (path === "/admin/api/audit-log" && method === "GET") {
+      const requested = Number(url.searchParams.get("limit") || 50);
+      const limit = Number.isInteger(requested) ? Math.max(1, Math.min(100, requested)) : 50;
+      const { results } = await env.DB.prepare(
+        "SELECT id,action,resource,status,created_at FROM admin_audit_log ORDER BY created_at DESC LIMIT ?"
+      ).bind(limit).all();
+      return json({ ok: true, entries: results || [] });
+    }
+
+    if (path === "/admin/api/ui-config" && method === "GET") {
+      const row = await env.DB.prepare("SELECT config_json,updated_at FROM ui_config WHERE id='default'").first();
+      let config = {};
+      try { config = row?.config_json ? JSON.parse(row.config_json) : {}; } catch {}
+      return json({config,updatedAt:row?.updated_at || null});
+    }
+    if (path === "/admin/api/ui-config" && method === "PUT") {
+      const b = await body(req);
+      if (!b || typeof b !== "object" || Array.isArray(b)) return json({error:"invalid_config"},400);
+      const keys = ["loadVideoURL","loadImageURL","loadLogoURL","keyVideoURL","keyImageURL","keyLogoURL"];
+      const config = {};
+      for (const key of keys) {
+        const value = String(b[key] || "").trim();
+        if (value && (value.length > 2048 || !/^https:\/\//i.test(value))) return json({error:"invalid_https_url",field:key},400);
+        config[key] = value;
+      }
+      for (const key of ["loadOverlayOpacity","keyOverlayOpacity","keyCardOpacity"]) {
+        const value = Number(b[key]);
+        const maxOpacity = key === "keyCardOpacity" ? 1 : 0.95;
+        if (!Number.isFinite(value) || value < 0 || value > maxOpacity) return json({error:"invalid_opacity",field:key},400);
+        config[key] = value;
+      }
+      await env.DB.prepare("INSERT INTO ui_config(id,config_json,updated_at) VALUES('default',?,?) ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json,updated_at=excluded.updated_at")
+        .bind(JSON.stringify(config),now()).run();
+      return json({ok:true,config});
+    }
     if (path === "/admin/api/theme/upload" && method === "POST") {
       const filenameRaw = url.searchParams.get("filename") || "background";
       const filename = filenameRaw.replace(/[^A-Za-z0-9._-]/g, "_").slice(0,100);
@@ -2790,6 +3704,17 @@ async function handle(req, env) {
       }
       if (!["draft","publish"].includes(action) || !t || typeof t !== "object") return json({error:"invalid_theme_payload"},400);
       const clean = {
+        showDeviceStatus:t.showDeviceStatus !== false,
+        showLaunchGame:t.showLaunchGame !== false,
+        showCleaner:t.showCleaner !== false,
+        showSystemFooter:t.showSystemFooter !== false,
+        showGameCard:t.showGameCard !== false,
+        showAimCategory:t.showAimCategory !== false,
+        showModCategory:t.showModCategory !== false,
+        showLocationCategory:t.showLocationCategory !== false,
+        gameTitle:String(t.gameTitle || "Free Fire VN").slice(0,40),
+        gameBundleLabel:String(t.gameBundleLabel || "com.garena.ffvn").slice(0,100),
+        gameURLScheme:/^[a-z][a-z0-9+.-]{0,63}$/i.test(String(t.gameURLScheme || "freefirevn")) ? String(t.gameURLScheme || "freefirevn").toLowerCase() : "freefirevn",
         title:String(t.title || "TIENDAT").slice(0,40),
         musicEnabled:t.musicEnabled !== false,
         announcementEnabled:t.announcementEnabled === true,
@@ -2812,13 +3737,37 @@ async function handle(req, env) {
         tabFeatures:String(t.tabFeatures || "Tính năng").slice(0,20),
         tabSettings:String(t.tabSettings || "Cài đặt").slice(0,20),
         patchTitle:String(t.patchTitle || "PATCH").slice(0,40),
+        cardColor:/^#[0-9a-f]{6}$/i.test(String(t.cardColor||""))?String(t.cardColor):"#ffffff",
+        cardBorderColor:/^#[0-9a-f]{6}$/i.test(String(t.cardBorderColor||""))?String(t.cardBorderColor):"#ffffff",
+        primaryTextColor:/^#[0-9a-f]{6}$/i.test(String(t.primaryTextColor||""))?String(t.primaryTextColor):"#ffffff",
+        secondaryTextColor:/^#[0-9a-f]{6}$/i.test(String(t.secondaryTextColor||""))?String(t.secondaryTextColor):"#b3b3b3",
+        patchOffTrackColor:/^#[0-9a-f]{6}$/i.test(String(t.patchOffTrackColor||""))?String(t.patchOffTrackColor):"#ffffff",
+        patchOffKnobColor:/^#[0-9a-f]{6}$/i.test(String(t.patchOffKnobColor||""))?String(t.patchOffKnobColor):"#ffffff",
+        patchOnTrackColor:/^#[0-9a-f]{6}$/i.test(String(t.patchOnTrackColor||""))?String(t.patchOnTrackColor):"#ffffff",
+        patchOnKnobColor:/^#[0-9a-f]{6}$/i.test(String(t.patchOnKnobColor||""))?String(t.patchOnKnobColor):"#000000",
+        cardCornerRadius:Math.max(0,Math.min(36,Number(t.cardCornerRadius??16))),
+        cardBorderWidth:Math.max(0,Math.min(6,Number(t.cardBorderWidth??0.7))),
+        patchSwitchWidth:Math.max(42,Math.min(90,Number(t.patchSwitchWidth??50))),
+        patchSwitchHeight:Math.max(24,Math.min(48,Number(t.patchSwitchHeight??30))),
+        backgroundColor:/^#[0-9a-f]{6}$/i.test(String(t.backgroundColor||""))?String(t.backgroundColor):"#000000",
+        backgroundOverlayColor:/^#[0-9a-f]{6}$/i.test(String(t.backgroundOverlayColor||""))?String(t.backgroundOverlayColor):"#000000",
+        buttonColor:/^#[0-9a-f]{6}$/i.test(String(t.buttonColor||""))?String(t.buttonColor):"#22c55e",
+        buttonTextColor:/^#[0-9a-f]{6}$/i.test(String(t.buttonTextColor||""))?String(t.buttonTextColor):"#000000",
+        iconColor:/^#[0-9a-f]{6}$/i.test(String(t.iconColor||""))?String(t.iconColor):"#ffffff",
+        tabBarColor:/^#[0-9a-f]{6}$/i.test(String(t.tabBarColor||""))?String(t.tabBarColor):"#000000",
+        tabBarBorderColor:/^#[0-9a-f]{6}$/i.test(String(t.tabBarBorderColor||""))?String(t.tabBarBorderColor):"#333333",
+        cardShape:["rounded","square","capsule"].includes(t.cardShape)?t.cardShape:"rounded",
+        buttonCornerRadius:Math.max(0,Math.min(48,Number(t.buttonCornerRadius??16))),
+        sectionSpacing:Math.max(4,Math.min(40,Number(t.sectionSpacing??18))),
+        cardShadowRadius:Math.max(0,Math.min(30,Number(t.cardShadowRadius??0))),
+        cardShadowColor:/^#[0-9a-f]{6}$/i.test(String(t.cardShadowColor||""))?String(t.cardShadowColor):"#000000",
+        cardPadding:Math.max(4,Math.min(32,Number(t.cardPadding??16))),
         patchAimNote:String(t.patchAimNote || "").slice(0,100),
         patchModNote:String(t.patchModNote || "").slice(0,100),
         patchLocationNote:String(t.patchLocationNote || "").slice(0,100),
-        chamsOffTrackColor:/^#[0-9a-f]{6}$/i.test(String(t.chamsOffTrackColor||''))?String(t.chamsOffTrackColor):"#ffffff",
         patchNames:Object.fromEntries(Object.entries(t.patchNames && typeof t.patchNames === "object" ? t.patchNames : {}).filter(([id,value]) => /^[0-9a-f-]{36}$/i.test(id) && typeof value === "string" && value.trim()).slice(0,200).map(([id,value]) => [id,value.trim().slice(0,120)])),
-        order:Array.isArray(t.order) ? t.order.filter(x => ["status","launch","clean","footer"].includes(x)).slice(0,4) : ["status","launch","clean","footer"],
-        screenLayouts:Object.fromEntries(["loading","license","home","features","settings","info"].map(screen=>{const raw=t.screenLayouts?.[screen]||{};return [screen,{x:Math.max(-300,Math.min(300,Number(raw.x)||0)),y:Math.max(-500,Math.min(500,Number(raw.y)||0)),scale:Math.max(50,Math.min(150,Number(raw.scale)||100)),width:Math.max(0,Math.min(1000,Number(raw.width)||0))}]}))
+        order:Array.isArray(t.order) ? Array.from(new Set(t.order.filter(x => ["status","launch","clean","footer"].includes(x)))).slice(0,4) : ["status","launch","clean","footer"],
+        screenLayouts:Object.fromEntries(["loading","license","home","features","settings","info"].map(screen=>{const raw=t.screenLayouts?.[screen]||{};return [screen,{x:Math.max(-300,Math.min(300,Number(raw.x)||0)),y:Math.max(-500,Math.min(500,Number(raw.y)||0)),scale:Math.max(50,Math.min(150,Number(raw.scale)||100)),width:Math.max(0,Math.min(1000,Number(raw.width)||0)),height:Math.max(0,Math.min(1000,Number(raw.height)||0))}]})),componentLayouts:Object.fromEntries(["home.header","home.announcement","home.status","home.launch","home.clean","home.footer","features.aim","features.mod","features.location","features.patchList","features.gameCard","settings.audio","settings.appearanceMode","settings.customize","settings.security","settings.device","info.details","info.developer","info.contact","license.panel","loading.content"].map(key=>{const raw=t.componentLayouts?.[key]||{};return [key,{x:Math.max(-300,Math.min(300,Number(raw.x)||0)),y:Math.max(-500,Math.min(500,Number(raw.y)||0)),scale:Math.max(50,Math.min(150,Number(raw.scale)||100)),width:Math.max(0,Math.min(1000,Number(raw.width)||0))}]}))
       };
       for (const key of ["backgroundURL","homeBackgroundURL","featuresBackgroundURL","settingsBackgroundURL","musicURL"]) {
         if (clean[key] && !clean[key].toLowerCase().startsWith("https://")) return json({error:"url_must_be_https",field:key},400);
@@ -2874,6 +3823,8 @@ async function handle(req, env) {
 
     if (path === "/admin/api/replacement-files" && method === "GET") return adminListReplacementFiles(env);
     if (path === "/admin/api/replacement-files/upload" && method === "POST") return adminUploadReplacementFile(req, env);
+    const replacementAssign = path.match(/^\/admin\/api\/replacement-files\/([^/]+)\/assign$/);
+    if (replacementAssign && method === "POST") return adminAssignReplacementFileToIPA(req, env, decodeURIComponent(replacementAssign[1]));
     const replacementToggle = path.match(/^\/admin\/api\/replacement-files\/([^/]+)\/toggle$/);
     if (replacementToggle && method === "POST") return adminToggleReplacementFile(req, env, decodeURIComponent(replacementToggle[1]));
     const replacementDelete = path.match(/^\/admin\/api\/replacement-files\/([^/]+)\/delete$/);
@@ -2881,6 +3832,9 @@ async function handle(req, env) {
 
     if (path === "/admin/api/patches" && method === "GET") return adminListPatches(env);
     if (path === "/admin/api/patches/upload" && method === "POST") return adminUploadPatch(req, env);
+
+    const patchCompatibility = path.match(/^\/admin\/api\/patches\/([^/]+)\/compatibility$/);
+    if (patchCompatibility && method === "POST") return adminUpdatePatchCompatibility(req, env, decodeURIComponent(patchCompatibility[1]));
 
     const patchAssign = path.match(/^\/admin\/api\/patches\/([^/]+)\/assign$/);
     if (patchAssign && method === "POST") return adminAssignPatchToIPA(req, env, decodeURIComponent(patchAssign[1]));
@@ -2984,10 +3938,26 @@ async function handle(req, env) {
 export default {
   async fetch(req, env) {
     try {
-      return withCors(await handle(req, env), req, env);
+      const response = await handle(req, env);
+      await recordAdminAudit(env, req, response);
+      return withCors(response, req, env);
     } catch (e) {
       console.error("license-worker-error", e);
       return withCors(json({ ok: false, error: "internal_error" }, 500), req, env);
     }
+  },
+  async scheduled(controller, env, ctx) {
+    const cleanup = (async () => {
+      await schemasReady(env);
+      const timestamp = now();
+      const results = await env.DB.batch([
+        env.DB.prepare("DELETE FROM license_challenges WHERE expires_at < ? OR (consumed_at IS NOT NULL AND consumed_at < ?)").bind(timestamp, timestamp - 7 * 86400),
+        env.DB.prepare("DELETE FROM download_tickets WHERE expires_at < ? OR (consumed_at IS NOT NULL AND consumed_at < ?)").bind(timestamp, timestamp - 86400),
+        env.DB.prepare("DELETE FROM admin_auth_attempts WHERE created_at < ?").bind(timestamp - 86400),
+        env.DB.prepare("DELETE FROM admin_audit_log WHERE created_at < ?").bind(timestamp - 180 * 86400)
+      ]);
+      console.log("scheduled-cleanup-complete", JSON.stringify({ tables: 4, statements: results.length }));
+    })().catch(error => console.error("scheduled-cleanup-failed", String(error)));
+    ctx.waitUntil(cleanup);
   }
 };
