@@ -94,7 +94,9 @@ fi
 
 if [[ "$WITH_BROWSERS" -eq 1 ]]; then
   echo "== Install Playwright Chromium =="
-  npx --yes --prefix "$TOOLING_DIR" playwright install chromium
+  PLAYWRIGHT_BIN="$TOOLING_DIR/node_modules/.bin/playwright"
+  [[ -x "$PLAYWRIGHT_BIN" ]] || { echo "ERROR: Playwright binary not found; npm install may have failed." >&2; exit 1; }
+  "$PLAYWRIGHT_BIN" install chromium
 fi
 
 echo
