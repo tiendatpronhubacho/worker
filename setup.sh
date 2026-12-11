@@ -70,6 +70,13 @@ add_submodule "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill.git" ".ag
 add_submodule "https://github.com/greensock/gsap-skills.git" ".agents/external/gsap-skills"
 add_submodule "https://github.com/abi/screenshot-to-code.git" ".agents/external/screenshot-to-code"
 
+git submodule update --init --depth 1 -- \
+  .agents/external/impeccable \
+  .agents/external/taste-skill \
+  .agents/external/ui-ux-pro-max-skill \
+  .agents/external/gsap-skills \
+  .agents/external/screenshot-to-code
+
 echo "== Install JavaScript tooling =="
 TOOLING_DIR="$ROOT_DIR/.agents/skills/frontend-tooling"
 if [[ ! -f "$TOOLING_DIR/package.json" ]]; then
