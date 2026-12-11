@@ -33,7 +33,7 @@ for p in ROOT.rglob("*"):
         continue
     lang = p.suffix.lower()
     languages[lang] += 1
-    files.append({"path": str(rel), "extension": lang, "lines": raw.count("\\n") + (1 if raw else 0), "bytes": p.stat().st_size})
+    files.append({"path": str(rel), "extension": lang, "lines": raw.count("\n") + (1 if raw else 0), "bytes": p.stat().st_size})
     for kind, name in DECL.findall(raw):
         symbols.append({"file": str(rel), "kind": kind, "name": name})
     for a, b in IMPORT.findall(raw):
@@ -46,7 +46,7 @@ data = {"repository": ROOT.name, "file_count": len(files), "symbol_count": len(s
         "import_count": len(imports), "languages": dict(languages.most_common()),
         "files": files, "symbols": symbols, "imports": imports}
 OUT.mkdir(parents=True, exist_ok=True)
-(OUT / "codebase-map.json").write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+(OUT / "codebase-map.json").write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 lines = ["# Static codebase analysis", "", f"- Repository: **{ROOT.name}**",
          f"- Source/config/documentation files indexed: **{len(files)}**",
          f"- Heuristically extracted declarations: **{len(symbols)}**",
@@ -60,5 +60,5 @@ lines += ["", "## Declarations (first 300)", ""]
 lines += [f"- `{x['file']}` — **{x['kind']}** `{x['name']}`" for x in symbols[:300]]
 lines += ["", "## Imports/includes (first 300)", ""]
 lines += [f"- `{x['file']}` → `{x['module']}`" for x in imports[:300]]
-(OUT / "report.md").write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+(OUT / "report.md").write_text("\\n".join(lines) + "\n", encoding="utf-8")
 print(f"Static analysis complete: {len(files)} files, {len(symbols)} declarations, {len(imports)} imports")
