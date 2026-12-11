@@ -17,8 +17,8 @@ SKIP_DIRS = {".git", ".ua", ".understand-anything", ".build", "DerivedData", "no
 SKIP_NAMES = {".env", ".env.local", ".env.production", "secrets.json", "credentials.json"}
 EXTS = {".swift", ".m", ".mm", ".h", ".c", ".cc", ".cpp", ".py", ".js", ".jsx", ".ts",
         ".tsx", ".json", ".yml", ".yaml", ".toml", ".sh", ".html", ".css", ".md"}
-DECL = re.compile(r"^\\s*(?:(?:public|private|internal|fileprivate|open|static|final|async|export|default|abstract|class|func|struct|enum|protocol|typealias|interface)\\s+)*?(class|struct|enum|protocol|interface|function|func|def|const|let|var|type)\\s+([A-Za-z_$][\\w$]*)", re.M)
-IMPORT = re.compile(r"^\\s*(?:import\\s+([A-Za-z0-9_./@-]+)|from\\s+([A-Za-z0-9_./@-]+)\\s+import)", re.M)
+DECL = re.compile(r"^\s*(?:(?:public|private|internal|fileprivate|open|static|final|async|export|default|abstract|class|func|struct|enum|protocol|typealias|interface)\s+)*?(class|struct|enum|protocol|interface|function|func|def|const|let|var|type)\s+([A-Za-z_$][\w$]*)", re.M)
+IMPORT = re.compile(r"^\s*(?:import\s+([A-Za-z0-9_./@-]+)|from\s+([A-Za-z0-9_./@-]+)\s+import)", re.M)
 
 files, languages, symbols, imports = [], Counter(), [], []
 for p in ROOT.rglob("*"):
