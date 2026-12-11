@@ -1,0 +1,308 @@
+{
+  "schema_version": 1,
+  "unique_repository_count": 37,
+  "submitted_url_count": 39,
+  "duplicate_repositories": [
+    "affaan-m/ecc",
+    "mattpocock/skills"
+  ],
+  "note": "The user supplied 39 URL occurrences, representing 37 unique repositories because ecc and mattpocock/skills appear twice. The malformed concatenation between system_prompts_leaks and screenshot-to-code was split into two URLs.",
+  "repositories": [
+    {
+      "id": "p-e-w-heretic",
+      "repo": "p-e-w/heretic",
+      "url": "https://github.com/p-e-w/heretic",
+      "category": "safety-research",
+      "integration": "excluded",
+      "guardrail": "Safety-bypass research; do not use to weaken safeguards."
+    },
+    {
+      "id": "twigpine-openclaude",
+      "repo": "Twigpine/openclaude",
+      "url": "https://github.com/Twigpine/openclaude",
+      "category": "agent-runtime",
+      "integration": "reference-only",
+      "guardrail": "Inspect license, isolation and permission model before enabling."
+    },
+    {
+      "id": "imbad0202-academic-research-skills",
+      "repo": "imbad0202/academic-research-skills",
+      "url": "https://github.com/imbad0202/academic-research-skills",
+      "category": "research",
+      "integration": "reference-only",
+      "guardrail": "CC BY-NC 4.0 previously identified; commercial use requires separate permission."
+    },
+    {
+      "id": "guillaumemeyer-watermarks-remover",
+      "repo": "guillaumemeyer/watermarks-remover",
+      "url": "https://github.com/guillaumemeyer/watermarks-remover",
+      "category": "media-tools",
+      "integration": "excluded",
+      "guardrail": "Do not integrate provenance-removal functionality."
+    },
+    {
+      "id": "panniantong-agent-reach",
+      "repo": "Panniantong/agent-reach",
+      "url": "https://github.com/Panniantong/agent-reach",
+      "category": "web-research",
+      "integration": "reference-only",
+      "guardrail": "Public pages only; no session-cookie or token collection."
+    },
+    {
+      "id": "vxcontrol-pentagi",
+      "repo": "vxcontrol/pentagi",
+      "url": "https://github.com/vxcontrol/pentagi",
+      "category": "security-testing",
+      "integration": "excluded",
+      "guardrail": "Autonomous pentesting; keep outside routine app and Worker automation."
+    },
+    {
+      "id": "morluto-rea",
+      "repo": "morluto/rea",
+      "url": "https://github.com/morluto/rea",
+      "category": "agent-tools",
+      "integration": "reference-only",
+      "guardrail": "Purpose, maintenance and license need verification."
+    },
+    {
+      "id": "volcengine-openviking",
+      "repo": "volcengine/OpenViking",
+      "url": "https://github.com/volcengine/OpenViking",
+      "category": "memory-context",
+      "integration": "reference-only",
+      "guardrail": "AGPL-3.0 previously identified; keep separate and assess obligations."
+    },
+    {
+      "id": "stablyai-orca",
+      "repo": "stablyai/orca",
+      "url": "https://github.com/stablyai/orca",
+      "category": "agent-tools",
+      "integration": "reference-only",
+      "guardrail": "Verify exact project purpose, license and dependencies."
+    },
+    {
+      "id": "deepseek-ai-deepseek-harness",
+      "repo": "deepseek-ai/deepseek-harness",
+      "url": "https://github.com/deepseek-ai/deepseek-harness",
+      "category": "agent-runtime",
+      "integration": "reference-only",
+      "guardrail": "Developer-side runtime; do not bundle in iOS app or Worker."
+    },
+    {
+      "id": "msitarzewski-agency-agents",
+      "repo": "msitarzewski/agency-agents",
+      "url": "https://github.com/msitarzewski/agency-agents",
+      "category": "agent-skills",
+      "integration": "submodule",
+      "guardrail": "Load only task-specific agent instructions."
+    },
+    {
+      "id": "deusdata-codebase-memory-mcp",
+      "repo": "DeusData/codebase-memory-mcp",
+      "url": "https://github.com/DeusData/codebase-memory-mcp",
+      "category": "code-intelligence",
+      "integration": "reference-only",
+      "guardrail": "Separate developer MCP service; read-only by default."
+    },
+    {
+      "id": "hkuds-vibe-trading",
+      "repo": "HKUDS/Vibe-Trading",
+      "url": "https://github.com/HKUDS/Vibe-Trading",
+      "category": "finance",
+      "integration": "excluded",
+      "guardrail": "No automated trading or financial execution."
+    },
+    {
+      "id": "asgeirtj-system_prompts_leaks",
+      "repo": "asgeirtj/system_prompts_leaks",
+      "url": "https://github.com/asgeirtj/system_prompts_leaks",
+      "category": "prompt-research",
+      "integration": "excluded",
+      "guardrail": "Do not import leaked or confidential prompt material."
+    },
+    {
+      "id": "abi-screenshot-to-code",
+      "repo": "abi/screenshot-to-code",
+      "url": "https://github.com/abi/screenshot-to-code",
+      "category": "ui-generation",
+      "integration": "submodule",
+      "guardrail": "Optional Python backend; provider credentials may be required."
+    },
+    {
+      "id": "n8n-io-n8n",
+      "repo": "n8n-io/n8n",
+      "url": "https://github.com/n8n-io/n8n",
+      "category": "workflow-automation",
+      "integration": "reference-only",
+      "guardrail": "Separate self-hosted service; not a project runtime dependency."
+    },
+    {
+      "id": "dietrichgebert-ponytail",
+      "repo": "dietrichgebert/ponytail",
+      "url": "https://github.com/dietrichgebert/ponytail",
+      "category": "agent-tools",
+      "integration": "reference-only",
+      "guardrail": "Verify purpose, maintenance and license before use."
+    },
+    {
+      "id": "ghostty-org-ghostty",
+      "repo": "ghostty-org/ghostty",
+      "url": "https://github.com/ghostty-org/ghostty",
+      "category": "terminal",
+      "integration": "reference-only",
+      "guardrail": "Standalone terminal application; not app or Worker dependency."
+    },
+    {
+      "id": "affaan-m-ecc",
+      "repo": "affaan-m/ecc",
+      "url": "https://github.com/affaan-m/ecc",
+      "category": "agent-skills",
+      "integration": "submodule",
+      "guardrail": "Review skill files and notices before enabling."
+    },
+    {
+      "id": "mattpocock-skills",
+      "repo": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "category": "agent-skills",
+      "integration": "submodule",
+      "guardrail": "Load only task-relevant skills."
+    },
+    {
+      "id": "obra-superpowers",
+      "repo": "obra/superpowers",
+      "url": "https://github.com/obra/superpowers",
+      "category": "agent-skills",
+      "integration": "submodule",
+      "guardrail": "Load only task-relevant skills."
+    },
+    {
+      "id": "mxcorpin-repolyze",
+      "repo": "MxCorpIn/Repolyze",
+      "url": "https://github.com/MxCorpIn/Repolyze",
+      "category": "repository-analysis",
+      "integration": "reference-only",
+      "guardrail": "Verify purpose and license before activation."
+    },
+    {
+      "id": "hydra-db-open-glean",
+      "repo": "hydra-db/open-glean",
+      "url": "https://github.com/hydra-db/open-glean",
+      "category": "search-memory",
+      "integration": "reference-only",
+      "guardrail": "Separate service; review data-access and operations."
+    },
+    {
+      "id": "tashfeenahmed-freellmapi",
+      "repo": "tashfeenahmed/freellmapi",
+      "url": "https://github.com/tashfeenahmed/freellmapi",
+      "category": "model-api",
+      "integration": "reference-only",
+      "guardrail": "Use the exact owner path supplied; verify service security before connecting."
+    },
+    {
+      "id": "erkamyaman-rust-anything",
+      "repo": "erkamyaman/rust-anything",
+      "url": "https://github.com/erkamyaman/rust-anything",
+      "category": "developer-tooling",
+      "integration": "reference-only",
+      "guardrail": "Standalone Rust tooling; not app or Worker dependency."
+    },
+    {
+      "id": "pbakaus-impeccable",
+      "repo": "pbakaus/impeccable",
+      "url": "https://github.com/pbakaus/impeccable",
+      "category": "ui-ux",
+      "integration": "submodule",
+      "guardrail": "Apache-2.0 previously verified; preserve upstream LICENSE and NOTICE."
+    },
+    {
+      "id": "leonxlnx-taste-skill",
+      "repo": "leonxlnx/taste-skill",
+      "url": "https://github.com/leonxlnx/taste-skill",
+      "category": "ui-ux",
+      "integration": "submodule",
+      "guardrail": "MIT previously identified; preserve copyright and permission notice."
+    },
+    {
+      "id": "nextlevelbuilder-ui-ux-pro-max-skill",
+      "repo": "nextlevelbuilder/ui-ux-pro-max-skill",
+      "url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "category": "ui-ux",
+      "integration": "submodule",
+      "guardrail": "MIT previously identified; preserve copyright and permission notice."
+    },
+    {
+      "id": "addyosmani-agent-skills",
+      "repo": "addyosmani/agent-skills",
+      "url": "https://github.com/addyosmani/agent-skills",
+      "category": "agent-skills",
+      "integration": "submodule",
+      "guardrail": "Review each skill's license and scope."
+    },
+    {
+      "id": "juliusbrussee-caveman",
+      "repo": "juliusbrussee/caveman",
+      "url": "https://github.com/juliusbrussee/caveman",
+      "category": "agent-skills",
+      "integration": "submodule",
+      "guardrail": "Verify license and scope before copying source."
+    },
+    {
+      "id": "microsoft-playwright",
+      "repo": "microsoft/playwright",
+      "url": "https://github.com/microsoft/playwright",
+      "category": "browser-testing",
+      "integration": "package",
+      "guardrail": "Install @playwright/test; do not clone the full source repository."
+    },
+    {
+      "id": "greensock-gsap-skills",
+      "repo": "greensock/gsap-skills",
+      "url": "https://github.com/greensock/gsap-skills",
+      "category": "ui-animation",
+      "integration": "submodule",
+      "guardrail": "GSAP skill repo license is separate from GSAP package license."
+    },
+    {
+      "id": "vercel-labs-skills",
+      "repo": "vercel-labs/skills",
+      "url": "https://github.com/vercel-labs/skills",
+      "category": "agent-skills",
+      "integration": "submodule",
+      "guardrail": "Developer-side skill tooling; inspect commands before use."
+    },
+    {
+      "id": "worldflowai-everything-claude-code",
+      "repo": "worldflowai/everything-claude-code",
+      "url": "https://github.com/worldflowai/everything-claude-code",
+      "category": "agent-runtime",
+      "integration": "reference-only",
+      "guardrail": "Repository-level license not confirmed; do not copy until verified."
+    },
+    {
+      "id": "browser-use-browser-use",
+      "repo": "browser-use/browser-use",
+      "url": "https://github.com/browser-use/browser-use",
+      "category": "browser-automation",
+      "integration": "reference-only",
+      "guardrail": "Only authorized sites/accounts; isolated developer tool."
+    },
+    {
+      "id": "thedotmack-claude-mem",
+      "repo": "thedotmack/claude-mem",
+      "url": "https://github.com/thedotmack/claude-mem",
+      "category": "memory-context",
+      "integration": "reference-only",
+      "guardrail": "Separate memory service; review retention and privacy."
+    },
+    {
+      "id": "multica-ai-andrej-karpathy-skills",
+      "repo": "multica-ai/andrej-karpathy-skills",
+      "url": "https://github.com/multica-ai/andrej-karpathy-skills",
+      "category": "agent-skills",
+      "integration": "reference-only",
+      "guardrail": "Verify repository-level license and notices before copying."
+    }
+  ]
+}
