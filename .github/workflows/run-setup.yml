@@ -1,0 +1,38 @@
+name: Run Setup Script
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: run-setup-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          submodules: false
+
+      - name: Run setup.sh
+        run: |
+          chmod +x setup.sh
+          bash setup.sh --profile=skills
+
+      - name: Commit and push submodules
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- .gitmodules .agents
+          if git diff --cached --quiet; then
+            echo "No submodule changes to commit."
+          else
+            git commit -m "Auto-install skills submodules"
+            git push
+          fi
