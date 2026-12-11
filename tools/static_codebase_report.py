@@ -60,5 +60,5 @@ lines += ["", "## Declarations (first 300)", ""]
 lines += [f"- `{x['file']}` — **{x['kind']}** `{x['name']}`" for x in symbols[:300]]
 lines += ["", "## Imports/includes (first 300)", ""]
 lines += [f"- `{x['file']}` → `{x['module']}`" for x in imports[:300]]
-(OUT / "report.md").write_text("\\n".join(lines) + "\n", encoding="utf-8")
+(OUT / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 print(f"Static analysis complete: {len(files)} files, {len(symbols)} declarations, {len(imports)} imports")
