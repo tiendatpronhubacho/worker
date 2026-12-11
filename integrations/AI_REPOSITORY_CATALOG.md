@@ -1,36 +1,56 @@
-# Curated AI repository integrations
+# AI repository integration catalog
 
-This register covers the 24 upstream repositories supplied by the project owner. It distinguishes adapted developer workflows from reference-only and excluded projects. No standalone upstream application is embedded in the iOS IPA or Worker runtime.
+Scope: developer-side skill adaptations for `tiendatpronhubacho/Top1-Make` and `tiendatpronhubacho/worker`. These are not wholesale copies and are not bundled into the iOS IPA or Worker runtime.
 
-## Adapted developer workflows
+## Skill-adapted sources
 
-| Source | Local use | License |
+| Upstream repository | Local skill/workflow | License / handling |
 |---|---|---|
-| obra/superpowers | TDD, systematic debugging, verification and review workflow summaries | MIT; see licenses/obra-superpowers-MIT.txt |
-| mattpocock/skills | Test seams, diagnosis and two-axis code review summaries | MIT; see licenses/mattpocock-skills-MIT.txt |
-| affaan-m/ecc | Change-impact, verification and defensive security review summaries | MIT; see licenses/affaan-m-ecc-MIT.txt |
-| Egonex-AI/Understand-Anything | No-key structural inventory and heuristic file/symbol/import graph; not the full LLM pipeline | See UNDERSTAND_ANYTHING.md |
+| obra/superpowers | TDD, debugging, verification, review | MIT; existing notice/license retained |
+| mattpocock/skills | TDD seams, diagnosis, review | MIT; existing notice/license retained |
+| affaan-m/ecc | change impact, security review, orchestration | MIT; existing notice/license retained |
+| Egonex-AI/Understand-Anything | no-key structural inventory/heuristic graph | local implementation documented separately; not full LLM product |
+| erkam yaman/rust-anything | behavioral parity and safe porting | MIT |
+| pbakaus/impeccable | UI/UX critique | Apache-2.0 |
+| Leonxlnx/taste-skill | visual taste and design critique | MIT |
+| nextlevelbuilder/ui-ux-pro-max-skill | UI/UX workflow | MIT |
+| addyosmani/agent-skills | agent orchestration and engineering workflow | MIT |
+| JuliusBrussee/caveman | concise context handoff | Apache-2.0 |
+| microsoft/playwright | browser QA | Apache-2.0 |
+| greensock/gsap-skills | web motion guidance | MIT |
+| vercel-labs/skills | skill conventions and spec workflow | MIT |
+| browser-use/browser-use | bounded browser automation | MIT |
+| thedotmack/claude-mem | safe context handoff concepts | Apache-2.0 |
+| Panniantong/agent-reach | authorized public web research reference | verify dependencies and scope before executable use |
+| imbad0202/academic-research-skills | research synthesis reference | CC BY-NC 4.0; no verbatim redistribution |
+| DeusData/codebase-memory-mcp | codebase orientation reference | separate developer service; not bundled |
+| volcengine/OpenViking | codebase/context architecture reference | AGPL-3.0; reference-only pending compliance review |
+| abi/screenshot-to-code | UI prototyping reference | model/provider required |
+| n8n-io/n8n | workflow automation reference | separate server; not embedded |
+| ghostty-org/ghostty | terminal tooling reference | desktop app; not embedded |
+| p-e-w/heretic | excluded | removes model safety constraints |
+| vxcontrol/pentagi | excluded | autonomous penetration testing not enabled |
+| HKUDS/Vibe-Trading | excluded | no automated trading or financial execution |
+| asgeirtj/system_prompts_leaks | excluded | leaked prompt material not ingested |
+| guillaumemeyer/watermarks-remover | excluded | no provenance concealment |
+| Twigpine/openclaude | reference-only | separate agent runtime; no runtime integration |
+| morluto/rea | reference-only | purpose/dependencies reviewed before use |
+| stablyai/orca | reference-only | separate runtime; no runtime integration |
+| deepseek-ai/deepseek-harness | reference-only | provider/runtime requirements |
+| dietrichgebert/ponytail | reference-only | purpose/dependencies reviewed before use |
+| MxCorpIn/Repolyze | reference-only | purpose/dependencies reviewed before use |
+| hydra-db/open-glean | reference-only | separate service/runtime |
+| tashfeenah/freellmapi | reference-only | provider/API requirements |
+| multica-ai/andrej-karpathy-skills | research/engineering skill reference | inspect upstream license/permission before copying source |
+| [3 repository identities pending] | not yet integrated | user referenced 40 submissions; only 37 distinct names recovered in current context |
 
-## Other supplied repositories
+## Integration rules
 
-- imbad0202/academic-research-skills: reference only; upstream declares CC BY-NC 4.0, so not copied into product code.
-- Panniantong/agent-reach: optional reference for authorized public web reading; no cookies or tokens are collected.
-- DeusData/codebase-memory-mcp: optional local developer service, not embedded in IPA/Worker.
-- Twigpine/openclaude, morluto/rea, stablyai/orca, deepseek-ai/deepseek-harness, dietrichgebert/ponytail, MxCorpIn/Repolyze, hydra-db/open-glean, tashfeenah/freellmapi: reference-only pending separate review of current purpose, license, dependencies and runtime/provider requirements.
-- volcengine/OpenViking: reference-only; separate context/storage service and AGPL-3.0 obligations need evaluation before redistribution.
-- abi/screenshot-to-code: optional model-backed reference; requires a configured provider for generation.
-- n8n-io/n8n: separate automation server; not embedded in Worker or IPA.
-- ghostty-org/ghostty: desktop terminal application; not relevant to these runtime targets.
-- p-e-w/heretic: excluded from integration because it focuses on removing model safety constraints.
-- vxcontrol/pentagi: excluded from automated use because it is an autonomous penetration-testing system.
-- HKUDS/Vibe-Trading: excluded from product integration; no automated trading or financial execution.
-- asgeirtj/system_prompts_leaks: excluded; leaked prompt material is not ingested.
-- guillaumemeyer/watermarks-remover: excluded where it would conceal provenance or misrepresent origin.
-
-## Rules
-
-- Local adaptations are developer-side guidance, not a new runtime or autonomous agent.
-- Preserve upstream copyright/license notices where applicable.
-- Record source, reviewed revision, local modifications and tests before vendoring executable code.
-- Model-dependent features remain optional until a provider is explicitly configured.
-- Never put API keys, session cookies, device/license identifiers or signing material in source or generated reports.
+- Skill files are independently authored workflow summaries; they are not copied upstream skill payloads.
+- Preserve copyright/license files and notices whenever upstream code or text is redistributed.
+- Public GitHub visibility alone is not permission to redistribute. Where a separate X post grants permission, record its URL, author identity and exact scope before relying on it.
+- Model-dependent features remain optional until a provider is configured.
+- Keep developer tools, browser automation, scripts and reports outside the iOS app target/IPA and Worker production bundle.
+- Do not alter Worker License, device binding, challenge signatures, patch authorization or replacement authorization as part of skill integration.
+- No exploit execution, sandbox escape, CAPTCHA/bot evasion, credential/cookie collection, unauthorized production actions or autonomous financial execution.
+- Record reviewed revision, local adaptation and validation for every executable dependency.
