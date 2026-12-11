@@ -17,8 +17,8 @@ SKIP_DIRS = {".git", ".ua", ".understand-anything", ".build", "DerivedData", "no
 SKIP_NAMES = {".env", ".env.local", ".env.production", "secrets.json", "credentials.json"}
 EXTS = {".swift", ".m", ".mm", ".h", ".c", ".cc", ".cpp", ".py", ".js", ".jsx", ".ts",
         ".tsx", ".json", ".yml", ".yaml", ".toml", ".sh", ".html", ".css", ".md"}
-DECL = re.compile(r"^\\s*(?:(?:public|private|internal|fileprivate|open|static|final|async|export|default|abstract|class|func|struct|enum|protocol|typealias|interface)\\s+)*?(class|struct|enum|protocol|interface|function|func|def|const|let|var|type)\\s+([A-Za-z_$][\\w$]*)", re.M)
-IMPORT = re.compile(r"^\\s*(?:import\\s+([A-Za-z0-9_./@-]+)|from\\s+([A-Za-z0-9_./@-]+)\\s+import)", re.M)
+DECL = re.compile(r"^\s*(?:(?:public|private|internal|fileprivate|open|static|final|async|export|default|abstract|class|func|struct|enum|protocol|typealias|interface)\s+)*?(class|struct|enum|protocol|interface|function|func|def|const|let|var|type)\s+([A-Za-z_$][\w$]*)", re.M)
+IMPORT = re.compile(r"^\s*(?:import\s+([A-Za-z0-9_./@-]+)|from\s+([A-Za-z0-9_./@-]+)\s+import)", re.M)
 
 files, languages, symbols, imports = [], Counter(), [], []
 for p in ROOT.rglob("*"):
@@ -33,7 +33,7 @@ for p in ROOT.rglob("*"):
         continue
     ext = p.suffix.lower()
     languages[ext] += 1
-    files.append({"path": str(rel), "extension": ext, "lines": raw.count("\\n") + (1 if raw else 0), "bytes": p.stat().st_size})
+    files.append({"path": str(rel), "extension": ext, "lines": raw.count("\n") + (1 if raw else 0), "bytes": p.stat().st_size})
     for kind, name in DECL.findall(raw):
         symbols.append({"file": str(rel), "kind": kind, "name": name})
     for a, b in IMPORT.findall(raw):
@@ -65,8 +65,8 @@ graph = {"schema_version": 1, "repository": ROOT.name,
          "node_count": len(nodes), "edge_count": len(edges), "nodes": nodes, "edges": edges}
 
 OUT.mkdir(parents=True, exist_ok=True)
-(OUT / "codebase-map.json").write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
-(OUT / "architecture-graph.json").write_text(json.dumps(graph, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+(OUT / "codebase-map.json").write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+(OUT / "architecture-graph.json").write_text(json.dumps(graph, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 lines = ["# Static codebase analysis", "", f"- Repository: **{ROOT.name}**",
          f"- Source/config/documentation files indexed: **{len(files)}**",
@@ -75,12 +75,12 @@ lines = ["# Static codebase analysis", "", f"- Repository: **{ROOT.name}**",
          f"- Knowledge graph: **{len(nodes)} nodes / {len(edges)} edges**", "",
          "> Deterministic, no-API-key analysis. This is a lightweight structural graph, not the AI-generated Understand Anything multi-agent analysis.", "",
          "## File types", "", "| Extension | Files |", "|---|---:|"]
-lines += [f"| `{k}` | {v} |" for k, v in languages.most_common()]
+lines += [f"| \`{k}\` | {v} |" for k, v in languages.most_common()]
 lines += ["", "## Largest source files", "", "| File | Lines | Bytes |", "|---|---:|---:|"]
-lines += [f"| `{x['path']}` | {x['lines']} | {x['bytes']} |" for x in sorted(files, key=lambda x: x["lines"], reverse=True)[:30]]
+lines += [f"| \`{x['path']}\` | {x['lines']} | {x['bytes']} |" for x in sorted(files, key=lambda x: x["lines"], reverse=True)[:30]]
 lines += ["", "## Declarations (first 300)", ""]
-lines += [f"- `{x['file']}` — **{x['kind']}** `{x['name']}`" for x in symbols[:300]]
+lines += [f"- \`{x['file']}\` — **{x['kind']}** \`{x['name']}\`" for x in symbols[:300]]
 lines += ["", "## Imports/includes (first 300)", ""]
-lines += [f"- `{x['file']}` → `{x['module']}`" for x in imports[:300]]
-(OUT / "report.md").write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+lines += [f"- \`{x['file']}\` → \`{x['module']}\`" for x in imports[:300]]
+(OUT / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 print(f"Static analysis complete: {len(files)} files, {len(symbols)} declarations, {len(imports)} imports, {len(nodes)} graph nodes")
