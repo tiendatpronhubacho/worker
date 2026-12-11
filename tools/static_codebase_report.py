@@ -36,8 +36,8 @@ for p in ROOT.rglob("*"):
     files.append({"path": str(rel), "extension": lang, "lines": raw.count("\\n") + (1 if raw else 0), "bytes": p.stat().st_size})
     for kind, name in DECL.findall(raw):
         symbols.append({"file": str(rel), "kind": kind, "name": name})
-    for a, b, c in IMPORT.findall(raw):
-        imports.append({"file": str(rel), "module": a or b or c})
+    for a, b in IMPORT.findall(raw):
+        imports.append({"file": str(rel), "module": a or b})
 
 files.sort(key=lambda x: x["path"])
 symbols.sort(key=lambda x: (x["file"], x["name"]))
