@@ -2201,7 +2201,7 @@ input:focus,select:focus,textarea:focus{border-color:rgba(101,169,255,.85);box-s
 input[type="checkbox"],input[type="range"],input[type="color"]{accent-color:var(--accent)}
 input[type="color"]{padding:4px;width:48px;height:38px}
 input[type="file"]{color:#9fb0c6}
-button{font:600 12px/1.2 inherit;letter-spacing:.015em;color:#f6f9ff;background:linear-gradient(135deg,#347fdb,#5269d8);border:1px solid rgba(125,177,255,.25);border-radius:10px;padding:11px 14px;margin:2px;min-height:39px;box-shadow:0 5px 14px rgba(37,99,190,.16);transition:transform .16s,border-color .16s,filter .16s,box-shadow .16s}
+button{font:600 12px/1.2 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.015em;color:#f6f9ff;background:linear-gradient(135deg,#347fdb,#5269d8);border:1px solid rgba(125,177,255,.25);border-radius:10px;padding:11px 14px;margin:2px;min-height:39px;box-shadow:0 5px 14px rgba(37,99,190,.16);transition:transform .16s,border-color .16s,filter .16s,box-shadow .16s}
 button:hover{filter:brightness(1.1);border-color:rgba(154,196,255,.55);box-shadow:0 7px 20px rgba(37,99,190,.24)}
 button:active{transform:translateY(1px) scale(.985)}
 button:disabled{opacity:.42;box-shadow:none}
