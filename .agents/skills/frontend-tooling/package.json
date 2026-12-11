@@ -1,0 +1,15 @@
+{
+  "name": "master-router-frontend-tooling",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Optional browser UI and animation tooling for the Master Skill Router",
+  "scripts": {
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "gsap": "^3.14.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.2"
+  }
+}
