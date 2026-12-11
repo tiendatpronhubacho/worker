@@ -2351,6 +2351,75 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
 }
 @media(prefers-reduced-motion:reduce){.tab-panel{animation:none!important}button{transition:none!important}}
 
+
+/* ===== INFORMATION ARCHITECTURE · ADMIN WORKSPACES ===== */
+.admin-workspace{gap:22px}
+.tab-panel{min-width:0}
+.tab-panel>section,.license-workspace>section,.patch-workspace>section{margin:0}
+.license-workspace{display:grid;grid-template-columns:minmax(260px,.78fr) minmax(0,1.55fr);grid-template-areas:"create licenses" "devices devices";gap:14px;align-items:start}
+.license-create-card{grid-area:create;position:sticky;top:86px}
+.license-list-card{grid-area:licenses;min-width:0}
+.device-list-card{grid-area:devices;min-width:0}
+.license-create-card h3{font-size:14px;margin:2px 0 15px}
+.license-create-card .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.license-create-card .row input:first-child{grid-column:1/-1;width:100%!important}
+.license-create-card .row input{width:100%!important;margin:0}
+.license-create-card .row button{grid-column:1/-1;margin:0}
+.license-create-card #created{margin-top:12px}
+.license-list-card>.row.spread{flex-wrap:wrap;gap:8px}
+.license-list-card>.row.spread h2{margin-right:auto}
+.license-list-card .toolbar{display:grid;grid-template-columns:minmax(0,1fr) 190px}
+.license-list-card .toolbar input,.license-list-card .toolbar select{width:100%;min-width:0;margin:0}
+.device-list-card .toolbar{display:flex}
+.device-list-card .toolbar input{max-width:420px;flex:1}
+.patch-workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.patch-manager-card{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);grid-template-areas:"upload assign" "list list";gap:14px;align-items:start}
+.patch-upload-panel{grid-area:upload;min-width:0;padding:17px;border:1px solid var(--line-soft);border-radius:13px;background:rgba(7,14,25,.35)}
+.patch-assign-panel{grid-area:assign;min-width:0;padding:17px;border:1px solid var(--line-soft);border-radius:13px;background:rgba(7,14,25,.35)}
+.patch-list-panel{grid-area:list;min-width:0;padding:17px;border:1px solid var(--line-soft);border-radius:13px;background:rgba(7,14,25,.35)}
+.patch-upload-panel h3,.patch-assign-panel h3,.patch-list-panel h3{margin-top:0}
+.patch-upload-panel>.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}
+.patch-upload-panel>.row input,.patch-upload-panel>.row select{width:100%;min-width:0;margin:0}
+.patch-upload-panel>.row input:first-child{min-width:0}
+.patch-upload-panel>.row:last-of-type{grid-template-columns:minmax(0,1fr) auto}
+.patch-assign-panel>.row{display:flex;align-items:center;flex-wrap:wrap}
+.patch-assign-panel>.row select{flex:1;min-width:150px}
+.patch-assign-panel .small{line-height:1.55}
+.patch-list-panel #patchList{min-width:0}
+.replacement-files-card{min-width:0}
+.replacement-files-card>.row{display:flex;flex-wrap:wrap}
+.replacement-files-card>.row input,.replacement-files-card>.row select{flex:1;min-width:180px}
+.overview-intro{margin-bottom:12px!important}
+#tab-system .stats{margin-bottom:14px}
+#tab-system>section:last-child{padding:20px}
+#tab-system>section:last-child .row{display:flex;flex-wrap:wrap;gap:8px}
+#tab-system>section:last-child .row button{margin:0}
+@media(max-width:1120px){
+ .license-workspace{grid-template-columns:minmax(230px,.7fr) minmax(0,1.3fr)}
+ .patch-manager-card{grid-template-columns:1fr;grid-template-areas:"upload" "assign" "list"}
+ .license-create-card{position:static}
+}
+@media(max-width:760px){
+ .admin-workspace{gap:10px}
+ .license-workspace{display:flex;flex-direction:column;gap:10px}
+ .license-workspace>section{width:100%}
+ .license-create-card .row{grid-template-columns:1fr 1fr}
+ .license-list-card .toolbar{grid-template-columns:1fr}
+ .license-list-card>.row.spread{align-items:flex-start}
+ .license-list-card>.row.spread button{flex:1}
+ .device-list-card .toolbar input{max-width:none}
+ .patch-manager-card{display:flex;flex-direction:column;gap:10px}
+ .patch-manager-card>div{width:100%}
+ .patch-upload-panel,.patch-assign-panel,.patch-list-panel{padding:13px}
+ .patch-upload-panel>.row{grid-template-columns:1fr}
+ .patch-upload-panel>.row:last-of-type{grid-template-columns:1fr}
+ .patch-assign-panel>.row{display:grid;grid-template-columns:1fr 1fr}
+ .patch-assign-panel>.row select{grid-column:1/-1;width:100%}
+ .patch-assign-panel>.row button{margin:0}
+ .replacement-files-card>.row{display:grid;grid-template-columns:1fr}
+ .replacement-files-card>.row input,.replacement-files-card>.row select{width:100%;min-width:0}
+}
+
 </style>
 </head>
 <body>
@@ -2413,9 +2482,8 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
 </div>
 
 <div id="tab-keys" class="tab-panel">
-
-
-<section>
+<div class="license-workspace">
+<section class="license-create-card">
   <h3>Tạo License mới</h3>
   <div class="row">
     <input id="label" placeholder="Tên khách hàng / ghi chú" style="flex:2;min-width:180px">
@@ -2427,7 +2495,7 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
   <div id="created" class="hidden"></div>
 </section>
 
-<section>
+<section class="license-list-card">
   <div class="row spread">
     <h2>Danh sách License</h2>
     <button class="secondary" onclick="loadAll()">Làm mới</button>
@@ -2445,17 +2513,20 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
   <div id="licenses" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
 
-<section>
+<section class="device-list-card">
   <div class="row spread"><h2>Thiết bị đã liên kết</h2><span class="small">Khóa, mở khóa hoặc gỡ liên kết từng thiết bị</span></div>
   <div class="toolbar"><input id="deviceSearch" placeholder="Tìm Device ID, tên License..." oninput="renderDevices()"></div>
   <div id="devices" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
 </div>
+</div>
 
 <div id="tab-patch" class="tab-panel">
-<section>
+<div class="patch-workspace">
+<section class="patch-manager-card">
   <div class="row spread"><h2>Patch Manager (GitHub Releases)</h2>
     <button class="secondary" onclick="loadPatches()">Làm mới</button></div>
+  <div class="patch-upload-panel">
   <h3>Tải Patch mới lên</h3>
   <div class="row">
     <input id="pName" placeholder="Tên Patch" style="flex:2;min-width:180px">
@@ -2489,17 +2560,22 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
     <button onclick="uploadPatch()">Upload lên GitHub</button>
   </div>
   <div class="small">Tương thích: iOS tối thiểu/tối đa và nhóm phần cứng. Nhập all, iphone, ipad, a10 hoặc mã máy chính xác như iPhone13,4; nhiều giá trị phân cách bằng dấu |. Giới hạn file: 95 MB.</div>
+  </div>
+  <div class="patch-assign-panel">
   <h3>Chọn Patch đã upload để gán sang IPA khác</h3>
   <div class="row"><select id="pReuseIPA" style="flex:2;min-width:220px"><option value="">Chọn IPA đích</option></select><button onclick="setAllReusePatches(true)" class="secondary">Chọn tất cả</button><button onclick="setAllReusePatches(false)" class="secondary">Bỏ chọn</button><button onclick="assignExistingPatch()">Gán Patch đã chọn</button></div>
   <div class="small">Đánh dấu từng Patch muốn dùng trên IPA đích. Có thể chọn nhiều Patch; file GitHub được dùng lại, không upload lại.</div>
   <div id="pReusePatchList" class="item-list"><div class="small">Đang tải danh sách Patch...</div></div>
   <div id="pUploadStatus" class="small"></div>
+  </div>
+  <div class="patch-list-panel">
   <h3>Danh sách Patch</h3>
   <div id="patchList" class="muted">Đăng nhập để tải dữ liệu.</div>
+  </div>
 </section>
 
 
-<section>
+<section class="replacement-files-card">
   <div class="row spread"><h2>Thay thế File trong App (độc lập Patch)</h2><button class="secondary" onclick="loadReplacementFiles()">Làm mới</button></div>
   <p class="small">Upload file thay thế riêng, không dùng định dạng .3105/.3106. App sẽ ghép Bundle ID với đường dẫn tương đối bên trong thư mục .app; không nhập UUID thư mục cài đặt vì UUID có thể đổi sau khi cài lại game.</p>
   <div class="row">
@@ -2517,7 +2593,7 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
   <h3>Danh sách File thay thế</h3>
   <div id="replacementFileList" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
-
+</div>
 </div>
 
 <div id="tab-theme" class="tab-panel"><section><h2>Trình thiết kế giao diện App</h2><p class="small">Chỉnh màu sắc, hình nền, khung thẻ, nút, viền, khoảng cách và hiệu ứng cho cả 3 tab Trang chủ, Tính năng, Cài đặt. Xem trước và bấm thử luồng trong từng tab trước khi xuất bản.</p><div class="row"><button onclick="setThemeEditorMode('design')">Kéo thả</button><button class="secondary" onclick="setThemeEditorMode('style')">Tùy chỉnh</button></div></section><div class="theme-grid"><section id="themeDesignPanel"><h3>Thành phần – kéo để sắp xếp</h3><div id="themeComponents"></div></section><section id="themeStylePanel"><h3>Vị trí & kích thước theo màn hình</h3><p class="small">X/Y tính bằng điểm iPhone; tỷ lệ theo phần trăm; chiều rộng tối đa (0 = tự động). Điều chỉnh độc lập cho từng trang.</p><div id="screenLayoutControls" class="theme-grid"></div><button type="button" class="secondary" onclick="resetScreenLayouts()">Khôi phục vị trí mặc định</button><h3>Vị trí từng thành phần</h3><p class="small">Mỗi thành phần có X/Y, tỷ lệ và chiều rộng riêng. Để mặc định 0/0/100/0 nếu không muốn thay đổi.</p><div id="componentLayoutControls" class="theme-grid"></div><button type="button" class="secondary" onclick="resetComponentLayouts()">Khôi phục vị trí thành phần</button><h3>Thông số</h3><label>Tiêu đề<input id="themeTitle" oninput="previewTheme()"></label><label>Mô tả<input id="themeSubtitle" oninput="previewTheme()"></label><h3>Hình nền từng trang</h3><p class="small">Mỗi trang có URL riêng hoặc tải file trực tiếp. Hỗ trợ JPG, PNG, WebP và MP4 (H.264), tối đa 90 MB mỗi file.</p><div class="theme-background-editor"><h3>Trang chủ</h3><label>Loại nền<select id="homeBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="homeBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="homeBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('home')">Tải file lên</button><span id="homeUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang chức năng</h3><label>Loại nền<select id="featuresBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="featuresBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="featuresBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('features')">Tải file lên</button><span id="featuresUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang cài đặt</h3><label>Loại nền<select id="settingsBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="settingsBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="settingsBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('settings')">Tải file lên</button><span id="settingsUploadStatus" class="small"></span></div><p class="small">Video tự chạy, tắt tiếng và lặp lại. iPhone có thể không tự phát khi chế độ tiết kiệm pin đang bật.</p><h3>Thông báo từ xa trong ứng dụng</h3><label><input id="themeAnnouncementEnabled" type="checkbox"> Hiện thông báo</label><label>Nội dung thông báo<input id="themeAnnouncement" maxlength="240" placeholder="Thông báo sẽ cập nhật tới app mà không cần build IPA"></label><p class="small">Chỉ thay đổi nội dung/hiển thị thông báo; xuất bản để áp dụng ngay khi app đồng bộ.</p><h3>Điều khiển thành phần trong App</h3><div class="theme-background-editor"><label><input id="themeShowDeviceStatus" type="checkbox" checked> Hiện trạng thái thiết bị</label><label><input id="themeShowLaunchGame" type="checkbox" checked> Hiện khu vực mở game</label><label><input id="themeShowCleaner" type="checkbox" checked> Hiện nút dọn dẹp</label><label><input id="themeShowSystemFooter" type="checkbox" checked> Hiện trạng thái hệ thống và thông tin nhà phát triển</label><label><input id="themeShowGameCard" type="checkbox" checked> Hiện thẻ Free Fire VN trong Tính năng</label><label><input id="themeShowAimCategory" type="checkbox" checked> Hiện danh mục AIM</label><label><input id="themeShowModCategory" type="checkbox" checked> Hiện danh mục MOD</label><label><input id="themeShowLocationCategory" type="checkbox" checked> Hiện danh mục ĐỊNH VỊ</label><label>Tên game hiển thị<input id="themeGameTitle" maxlength="40" value="Free Fire VN"></label><label>Bundle ID hiển thị<input id="themeGameBundleLabel" maxlength="100" value="com.garena.ffvn"></label><label>URL Scheme mở game<input id="themeGameURLScheme" maxlength="64" value="freefirevn" placeholder="freefirevn"><span class="small">Ví dụ freefirevn — đây là scheme mở game, không phải Bundle ID.</span></label></div><h3>Nhạc nền ứng dụng</h3><label><input id="themeMusicEnabled" type="checkbox" checked> Bật nhạc nền</label><label>Âm lượng nhạc <span id="themeMusicVolumeValue">50%</span><input id="themeMusicVolume" type="range" min="0" max="100" step="1" value="50" oninput="document.getElementById('themeMusicVolumeValue').textContent=this.value+'%'"></label><label>URL nhạc MP3 HTTPS<input id="themeMusicURL" type="url" placeholder="Dán link MP3 HTTPS"></label><label>Tải file nhạc MP3<input id="musicBackgroundFile" type="file" accept="audio/mpeg,.mp3"></label><button type="button" class="secondary" onclick="uploadThemeBackground('music')">Tải nhạc lên</button><span id="musicUploadStatus" class="small"></span><p class="small">Nhạc nền phát lặp lại. Hỗ trợ MP3, tối đa 90 MB. Xuất bản để áp dụng cho app.</p><label>Màu chủ đạo<input id="themeAccent" type="color" oninput="previewTheme()"></label>
