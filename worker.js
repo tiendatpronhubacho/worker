@@ -2248,32 +2248,157 @@ label input:not([type=checkbox]),label select,label textarea{display:block;width
 @media(max-width:900px){body{padding:16px 12px 36px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stats .stat:last-child{grid-column:span 2}header{padding:17px}.tab-nav{top:4px}}
 @media(max-width:560px){body{padding:10px 9px 28px}header{border-radius:15px;padding:15px}header h1{font-size:19px}section{padding:14px;margin:10px 0;border-radius:13px}.stats{gap:8px}.stat{padding:12px}.stat strong{font-size:23px}.tab-nav{gap:4px;padding:6px}.tab-nav .tab-btn{padding:10px 11px;font-size:11px}.row>*{max-width:100%}.toolbar{display:flex;flex-direction:column;align-items:stretch}.toolbar input{width:100%;min-width:0}.phone-frame{max-width:100%}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* ===== STRUCTURAL REDESIGN · DEVELOPER CONSOLE ===== */
+:root{--bg:#080d17;--panel:#101a2a;--panel-raised:#142238;--line:#25364d;--line-soft:rgba(148,166,190,.14);--text:#edf3fb;--muted:#91a2b9;--accent:#73b5ff;--accent-strong:#3988e8;--success:#38d6a0;--danger:#ff718b;--warning:#f6c66b}
+body{padding:22px 24px 48px;background:radial-gradient(1000px 500px at 55% -20%,rgba(43,91,151,.20),transparent 65%),#080d17;color:var(--text)}
+.admin-shell{max-width:1600px;margin:0 auto}
+.admin-topbar{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:8px 4px 20px;margin:0 0 14px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;box-shadow:none;overflow:visible}
+.admin-topbar:after{display:none}
+.brand-lockup{display:flex;align-items:center;gap:14px;min-width:0}
+.brand-mark{width:48px;height:48px;display:grid;place-items:center;flex:0 0 48px;border:1px solid rgba(115,181,255,.35);border-radius:15px;background:linear-gradient(145deg,#1c3e66,#17233c);color:#c9e5ff;font-size:14px;font-weight:850;letter-spacing:-.06em;box-shadow:inset 0 1px rgba(255,255,255,.08),0 8px 24px #0005}
+.eyebrow{font-size:10px;font-weight:800;letter-spacing:.16em;color:#79baff;text-transform:uppercase}
+.admin-topbar h1{font-size:25px;letter-spacing:-.045em;margin:3px 0;color:#f4f8ff}
+.admin-topbar .muted{font-size:12px;letter-spacing:0;text-transform:none}
+.topbar-meta{display:flex;align-items:flex-end;flex-direction:column;gap:7px}
+.environment-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid #294763;border-radius:999px;padding:7px 11px;background:#10253a;color:#a9d7ff;font-size:10px;font-weight:800;letter-spacing:.09em}
+.environment-chip i{width:7px;height:7px;border-radius:50%;background:#38d6a0;box-shadow:0 0 12px #38d6a0}
+.topbar-caption{font-size:11px;color:#71849d}
+.auth-panel{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 16px;margin:0 0 18px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(100deg,#111d2e,#0e1929);box-shadow:0 8px 24px #0002}
+.auth-heading{display:flex;flex-direction:column;gap:2px;min-width:170px}
+.auth-heading strong{font-size:12px;color:#e9f1fb}
+.auth-heading .small{font-size:10px}
+.auth-controls{display:flex;align-items:center;justify-content:flex-end;gap:7px;flex:1;min-width:0}
+.auth-controls input{width:min(340px,45vw);margin:0}
+.auth-controls button{margin:0}
+.auth-state{min-width:110px;text-align:right}
+.admin-workspace{display:grid;grid-template-columns:238px minmax(0,1fr);align-items:start;gap:18px}
+.tab-nav{grid-column:1;grid-row:1;position:sticky;top:14px;display:flex;flex-direction:column;align-items:stretch;gap:5px;overflow:visible;margin:0;padding:12px;border:1px solid var(--line);border-radius:17px;background:linear-gradient(180deg,#101b2b,#0d1725);box-shadow:0 14px 36px #0003;backdrop-filter:none}
+.nav-section-label{padding:7px 9px 5px;color:#60758f;font-size:9px;font-weight:850;letter-spacing:.16em}
+.nav-section-secondary{margin-top:13px;padding-top:13px;border-top:1px solid var(--line-soft)}
+.tab-nav .tab-btn{width:100%;min-height:54px;display:flex;align-items:center;gap:11px;margin:0;padding:9px 10px;border:1px solid transparent;border-radius:11px;background:transparent;color:#9dafc5;text-align:left;box-shadow:none;white-space:normal}
+.tab-nav .tab-btn:hover{background:#172840;border-color:#2b405b;color:#eaf4ff;filter:none}
+.tab-nav .tab-btn.active{background:linear-gradient(100deg,rgba(57,136,232,.22),rgba(87,104,208,.12));border-color:rgba(115,181,255,.30);color:#f3f8ff;box-shadow:inset 3px 0 #73b5ff}
+.nav-icon{width:28px;height:28px;flex:0 0 28px;display:grid;place-items:center;border-radius:9px;background:#1a2a40;color:#8ebfff;font-size:17px}
+.tab-btn.active .nav-icon{background:#244a73;color:#d7ecff}
+.nav-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.nav-copy strong{font-size:11px;font-weight:750;line-height:1.2}
+.nav-copy small{font-size:9px;line-height:1.2;color:#778ba5;font-weight:500}
+.tab-btn.active .nav-copy small{color:#a9c6e5}
+.sidebar-foot{display:flex;align-items:center;gap:9px;margin-top:18px;padding:13px 8px 4px;border-top:1px solid var(--line-soft);font-size:10px;line-height:1.5;color:#9db0c8}
+.sidebar-foot small{color:#687f9b;font-size:9px}
+.sidebar-foot-dot{width:7px;height:7px;border-radius:50%;background:#38d6a0;box-shadow:0 0 12px #38d6a0}
+.tab-panel{grid-column:2;grid-row:1;min-width:0;animation:adminPanelIn .2s ease both}
+.tab-panel>section:first-child{margin-top:0}
+.overview-intro{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:20px 22px!important;background:linear-gradient(120deg,#142942,#17233c)!important;border-color:#2b4766!important}
+.overview-intro h2{font-size:22px;letter-spacing:-.04em;margin:5px 0 2px}
+.overview-intro p{margin:0;color:#9eb2cb}
+.overview-mark{padding:9px 11px;border:1px solid #385776;border-radius:10px;color:#91c5fa;font-size:10px;font-weight:850;letter-spacing:.12em;white-space:nowrap}
+.stats{grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0 0 14px}
+.stat{border-radius:14px;padding:15px 16px;background:linear-gradient(145deg,#142238,#101a2a);border-color:#293d56}
+.stat strong{font-size:26px}
+#tab-system>section:not(.overview-intro){margin-top:12px}
+#tab-system>section:nth-of-type(2){border-left:3px solid #e56a7d}
+#tab-system>section:nth-of-type(2) .row{gap:8px}
+#tab-system>section:nth-of-type(2) button{min-height:42px}
+.tab-panel>section{border-radius:15px}
+.tab-panel h2{font-size:16px}
+.tab-panel h3{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#9fb5d0}
+.toolbar{display:flex;align-items:center;gap:8px}
+.toolbar input{flex:1;min-width:180px}
+.item{padding:17px 4px}
+.item-head{align-items:center}
+.item-title{font-size:13px}
+.pill{border:1px solid #34445a;background:#1a2a40;color:#b7c8dc}
+.pill.active{background:#12372f;border-color:#1f604c;color:#71e0b7}
+.pill.blocked{background:#3a1b2a;border-color:#71344b;color:#ff9aaf}
+.pill.expired{background:#3b2c18;border-color:#72542a;color:#ffd17a}
+#created{background:#0b1727;border:1px solid #2a405b;color:#dcecff}
+button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #73b5ff;outline-offset:2px}
+@media(max-width:1050px){.admin-workspace{grid-template-columns:205px minmax(0,1fr);gap:12px}.stats{grid-template-columns:repeat(3,minmax(0,1fr))}.topbar-caption{display:none}}
+@media(max-width:760px){
+ body{padding:12px 10px 30px}
+ .admin-topbar{align-items:flex-start;padding:4px 2px 14px}
+ .brand-mark{width:40px;height:40px;flex-basis:40px;border-radius:12px}
+ .admin-topbar h1{font-size:20px}
+ .admin-topbar .muted{max-width:290px;font-size:10px}
+ .environment-chip{font-size:8px;padding:6px 8px}
+ .auth-panel{display:block;padding:12px;margin-bottom:12px}
+ .auth-heading{margin-bottom:9px}
+ .auth-controls{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px}
+ .auth-controls input{width:100%;min-width:0;grid-column:1/-1}
+ .auth-controls button{font-size:11px;padding:10px}
+ .auth-state{grid-column:1/-1;text-align:left;min-height:14px}
+ .admin-workspace{display:block}
+ .tab-nav{position:sticky;top:0;z-index:30;display:flex;flex-direction:row;align-items:stretch;gap:6px;overflow-x:auto;overscroll-behavior-x:contain;margin:0 -2px 12px;padding:7px;border-radius:12px;background:rgba(11,20,33,.96);backdrop-filter:blur(16px);scrollbar-width:none}
+ .tab-nav::-webkit-scrollbar{display:none}
+ .nav-section-label,.sidebar-foot{display:none}
+ .tab-nav .tab-btn{width:auto;min-width:118px;min-height:48px;flex:0 0 auto;padding:7px 9px;gap:7px}
+ .nav-icon{width:25px;height:25px;flex-basis:25px;font-size:15px}
+ .nav-copy strong{font-size:10px}
+ .nav-copy small{font-size:8px}
+ .tab-panel{display:none;grid-column:auto;grid-row:auto}
+ .tab-panel.active{display:block}
+ .overview-intro{padding:16px!important}
+ .overview-intro h2{font-size:19px}
+ .overview-mark{font-size:8px;padding:7px}
+ .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .stat{padding:12px}
+ .stat strong{font-size:23px}
+ .tab-panel section{padding:14px}
+ .toolbar{align-items:stretch}
+ .toolbar input{min-width:0}
+}
+@media(prefers-reduced-motion:reduce){.tab-panel{animation:none!important}button{transition:none!important}}
+
 </style>
 </head>
 <body>
-<main>
-<header><div><h1>IPA License + Patch Control Center</h1><div class="muted">License · Thiết bị · Patch Store (GitHub Releases)</div></div></header>
+<main class="admin-shell">
+<header class="admin-topbar">
+  <div class="brand-lockup">
+    <div class="brand-mark" aria-hidden="true">TD</div>
+    <div><div class="eyebrow">TIENDAT · DEVELOPER CONSOLE</div><h1>IPA Control Center</h1><div class="muted">Quản trị License, thiết bị, bản phát hành và cấu hình ứng dụng</div></div>
+  </div>
+  <div class="topbar-meta"><span class="environment-chip"><i></i> PRODUCTION WORKER</span><span class="topbar-caption">Secure admin workspace</span></div>
+</header>
 
-<section>
-  <div class="row">
-    <input id="token" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" style="flex:1;min-width:220px">
+<section class="auth-panel">
+  <div class="auth-heading"><strong>Phiên quản trị</strong><span class="small">ADMIN_TOKEN được giữ trong sessionStorage của tab hiện tại</span></div>
+  <div class="auth-controls">
+    <input id="token" type="password" autocomplete="current-password" placeholder="Nhập ADMIN_TOKEN" aria-label="ADMIN_TOKEN">
     <button onclick="window.login()">Đăng nhập</button>
     <button class="secondary" onclick="logout()">Đăng xuất</button>
-    <span id="auth" class="small"></span>
+    <span id="auth" class="small auth-state">Chưa xác thực</span>
   </div>
 </section>
 
+<div class="admin-workspace">
 <nav class="tab-nav" aria-label="Admin sections">
-  <button class="tab-btn active" id="tabBtn-system" onclick="showTab('system')">⚙️ Hệ thống</button>
-  <button class="tab-btn" id="tabBtn-keys" onclick="showTab('keys')">🔑 License Key</button>
-  <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')">📦 Upload Patch</button>
-  <button class="tab-btn" id="tabBtn-ipa" onclick="showTab('ipa')">🛡️ IPA chính thức</button>
-<button class="tab-btn" id="tabBtn-theme" onclick="showTab('theme')">🎨 Quản lý giao diện</button>
-  <button class="tab-btn" id="tabBtn-loadui" onclick="showTab('loadui')">🖼️ Giao diện Load</button>
-  <button class="tab-btn" id="tabBtn-keyui" onclick="showTab('keyui')">🔑 Giao diện Key</button>
+  <div class="nav-section-label">WORKSPACE</div>
+  <button class="tab-btn active" id="tabBtn-system" onclick="showTab('system')"><span class="nav-icon">⌂</span><span class="nav-copy"><strong>Tổng quan</strong><small>Trạng thái hệ thống</small></span></button>
+  <button class="tab-btn" id="tabBtn-keys" onclick="showTab('keys')"><span class="nav-icon">◈</span><span class="nav-copy"><strong>License & thiết bị</strong><small>Key, khách hàng, liên kết</small></span></button>
+  <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')"><span class="nav-icon">▧</span><span class="nav-copy"><strong>Patch Store</strong><small>Upload và phân phối</small></span></button>
+  <button class="tab-btn" id="tabBtn-ipa" onclick="showTab('ipa')"><span class="nav-icon">⬡</span><span class="nav-copy"><strong>IPA chính thức</strong><small>Whitelist và chế độ</small></span></button>
+  <div class="nav-section-label nav-section-secondary">APP EXPERIENCE</div>
+  <button class="tab-btn" id="tabBtn-theme" onclick="showTab('theme')"><span class="nav-icon">✳</span><span class="nav-copy"><strong>Thiết kế ứng dụng</strong><small>Theme và bố cục</small></span></button>
+  <button class="tab-btn" id="tabBtn-loadui" onclick="showTab('loadui')"><span class="nav-icon">▤</span><span class="nav-copy"><strong>Màn hình tải</strong><small>Loading experience</small></span></button>
+  <button class="tab-btn" id="tabBtn-keyui" onclick="showTab('keyui')"><span class="nav-icon">⌑</span><span class="nav-copy"><strong>Màn hình License</strong><small>Activation experience</small></span></button>
+  <div class="sidebar-foot"><span class="sidebar-foot-dot"></span><span>Admin API online<br><small>Production controls</small></span></div>
 </nav>
 
 <div id="tab-system" class="tab-panel active">
+<section class="overview-intro">
+  <div><div class="eyebrow">SYSTEM OVERVIEW</div><h2>Trung tâm điều hành</h2><p class="small">Theo dõi trạng thái dịch vụ và truy cập nhanh các chỉ số vận hành quan trọng.</p></div>
+  <span class="overview-mark">TD / OPS</span>
+</section>
+<div class="stats">
+  <div class="stat"><span class="muted">Tổng License</span><strong id="statTotal">—</strong></div>
+  <div class="stat"><span class="muted">Đang hoạt động</span><strong id="statActive">—</strong></div>
+  <div class="stat"><span class="muted">Đã khóa</span><strong id="statBlocked">—</strong></div>
+  <div class="stat"><span class="muted">Đã hết hạn</span><strong id="statExpired">—</strong></div>
+  <div class="stat"><span class="muted">Thiết bị liên kết</span><strong id="statDevices">—</strong></div>
+</div>
 <section>
   <div class="row spread"><h2>Trạng thái máy chủ</h2><span id="serverState" class="pill">Đang tải...</span></div>
   <p id="serverMessage" class="small">Đang kiểm tra trạng thái máy chủ.</p>
@@ -2288,13 +2413,7 @@ label input:not([type=checkbox]),label select,label textarea{display:block;width
 </div>
 
 <div id="tab-keys" class="tab-panel">
-<div class="stats">
-  <div class="stat"><span class="muted">Tổng License</span><strong id="statTotal">—</strong></div>
-  <div class="stat"><span class="muted">Đang hoạt động</span><strong id="statActive">—</strong></div>
-  <div class="stat"><span class="muted">Đã khóa</span><strong id="statBlocked">—</strong></div>
-  <div class="stat"><span class="muted">Đã hết hạn</span><strong id="statExpired">—</strong></div>
-  <div class="stat"><span class="muted">Thiết bị liên kết</span><strong id="statDevices">—</strong></div>
-</div>
+
 
 <section>
   <h3>Tạo License mới</h3>
@@ -2487,6 +2606,7 @@ label input:not([type=checkbox]),label select,label textarea{display:block;width
   <div id="officialIPAStatus" class="small"></div>
   <div id="officialIPAList" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
+</div>
 </div>
 </main>
 
