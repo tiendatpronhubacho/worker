@@ -2420,6 +2420,78 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
  .replacement-files-card>.row input,.replacement-files-card>.row select{width:100%;min-width:0}
 }
 
+
+/* ===== CONTROL CENTER V2 · INFORMATION HIERARCHY ===== */
+.admin-workspace{grid-template-columns:252px minmax(0,1fr);grid-template-rows:auto 1fr;gap:16px 22px}
+.tab-nav{grid-row:1 / span 2;min-height:calc(100vh - 190px);padding:14px 11px}
+.workspace-heading{grid-column:2;grid-row:1;display:flex;align-items:flex-end;justify-content:space-between;gap:18px;min-width:0;padding:4px 2px 14px;border-bottom:1px solid var(--line-soft)}
+.workspace-heading .crumb{font-size:10px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:#7890ad}
+.workspace-heading h2{font-size:clamp(20px,2.3vw,27px);line-height:1.15;letter-spacing:-.045em;margin:5px 0 3px;color:#f3f7ff}
+.workspace-heading p{font-size:12px;margin:0;color:#879bb5}
+.workspace-heading .heading-actions{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}
+.workspace-heading .heading-actions button{margin:0;white-space:nowrap}
+.tab-panel{grid-row:2}
+#tab-system .overview-intro{min-height:118px}
+#tab-system .stats{grid-template-columns:repeat(5,minmax(0,1fr))}
+.quick-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
+.quick-action{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-height:112px;padding:15px 16px;border:1px solid #2a405b;border-radius:14px;background:linear-gradient(145deg,#14243a,#101a2a);color:#eaf3ff;text-align:left;box-shadow:none}
+.quick-action:hover{background:linear-gradient(145deg,#1a304b,#142238);border-color:#4c78a7;transform:translateY(-2px)}
+.quick-action .qa-icon{font-size:18px;color:#8fc5ff;line-height:1}
+.quick-action strong{font-size:12px;letter-spacing:.01em}
+.quick-action small{font-size:10px;line-height:1.4;color:#8da2bc;font-weight:500}
+#tab-system>section:not(.overview-intro){padding:20px}
+#tab-system>section:nth-of-type(2){background:linear-gradient(145deg,#1a1d2b,#171927);border-color:#59404c}
+.license-workspace{grid-template-columns:minmax(245px,.7fr) minmax(0,1.8fr);gap:16px}
+.license-create-card{position:static}
+.license-list-card,.device-list-card,.patch-manager-card,.replacement-files-card{border-radius:16px}
+.patch-workspace{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(280px,.8fr);gap:16px;align-items:start}
+.patch-manager-card{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+.patch-manager-card>.row.spread,.patch-list-panel{grid-column:1/-1}
+.patch-upload-panel,.patch-assign-panel,.patch-list-panel{min-width:0;padding:15px;border:1px solid var(--line-soft);border-radius:13px;background:rgba(7,14,25,.34)}
+.patch-upload-panel h3,.patch-assign-panel h3,.patch-list-panel h3{margin-top:0}
+.replacement-files-card{position:sticky;top:14px}
+#tab-theme .theme-grid{grid-template-columns:minmax(260px,.75fr) minmax(0,1.25fr)}
+#tab-theme .theme-preview-wrap{position:relative}
+#tab-ipa>section,#tab-loadui>section,#tab-keyui>section{max-width:1100px}
+.tab-nav .tab-btn{min-height:58px}
+.tab-nav .nav-copy small{line-height:1.35}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #8fc5ff;outline-offset:2px}
+@media(max-width:1100px){
+ .admin-workspace{grid-template-columns:218px minmax(0,1fr);gap:14px}
+ .quick-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .patch-workspace{grid-template-columns:1fr}
+ .replacement-files-card{position:static}
+ .patch-manager-card{grid-template-columns:1fr 1fr}
+}
+@media(max-width:760px){
+ .admin-workspace{display:flex;flex-direction:column;gap:12px}
+ .tab-nav{position:static;min-height:0;width:100%;display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;grid-row:auto;padding:8px;gap:6px}
+ .nav-section-label,.sidebar-foot{display:none}
+ .tab-nav .tab-btn{width:auto;min-width:max-content;min-height:44px;padding:8px 11px}
+ .tab-nav .tab-btn .nav-copy small{display:none}
+ .workspace-heading{width:100%;align-items:flex-start;flex-direction:column;padding:5px 2px 12px}
+ .workspace-heading .heading-actions{justify-content:flex-start}
+ .tab-panel{width:100%;grid-row:auto}
+ .license-workspace{display:flex;flex-direction:column}
+ .license-workspace>section{width:100%}
+ .license-create-card .row{grid-template-columns:1fr 1fr}
+ .patch-manager-card{display:flex;flex-direction:column}
+ .patch-manager-card>section,.patch-manager-card>div{width:100%}
+ #tab-system .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #tab-system .stats .stat:last-child{grid-column:auto}
+ #tab-theme .theme-grid{display:flex;flex-direction:column}
+ #tab-theme .theme-grid>section{width:100%}
+}
+@media(max-width:480px){
+ .quick-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .quick-action{min-height:100px;padding:12px}
+ .workspace-heading h2{font-size:21px}
+ .auth-panel{align-items:stretch;flex-direction:column}
+ .auth-controls{justify-content:flex-start;flex-wrap:wrap}
+ .auth-controls input{width:100%;flex-basis:100%}
+ .auth-state{text-align:left}
+}
+@media(prefers-reduced-motion:reduce){.quick-action{transition:none!important}.quick-action:hover{transform:none}}
 </style>
 </head>
 <body>
@@ -2455,6 +2527,11 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
   <button class="tab-btn" id="tabBtn-keyui" onclick="showTab('keyui')"><span class="nav-icon">⌑</span><span class="nav-copy"><strong>Màn hình License</strong><small>Activation experience</small></span></button>
   <div class="sidebar-foot"><span class="sidebar-foot-dot"></span><span>Admin API online<br><small>Production controls</small></span></div>
 </nav>
+<div class="workspace-heading" aria-live="polite">
+  <div><div class="crumb" id="workspaceCrumb">WORKSPACE / OVERVIEW</div><h2 id="workspaceTitle">Tổng quan hệ thống</h2><p id="workspaceDescription">Theo dõi vận hành và truy cập nhanh các công cụ quản trị.</p></div>
+  <div class="heading-actions"><button class="secondary" type="button" onclick="loadAll()">↻ Làm mới dữ liệu</button><button type="button" onclick="showTab('keys')">＋ Tạo License</button></div>
+</div>
+
 
 <div id="tab-system" class="tab-panel active">
 <section class="overview-intro">
@@ -2463,6 +2540,13 @@ button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-vis
 </section>
 <div class="stats">
   <div class="stat"><span class="muted">Tổng License</span><strong id="statTotal">—</strong></div>
+<div class="quick-actions" aria-label="Thao tác nhanh">
+  <button class="quick-action" type="button" onclick="showTab('keys')"><span class="qa-icon">＋</span><strong>Tạo License</strong><small>Tạo key mới và giới hạn thiết bị</small></button>
+  <button class="quick-action" type="button" onclick="showTab('patch')"><span class="qa-icon">⇧</span><strong>Phát hành Patch</strong><small>Upload, gán và quản lý phiên bản</small></button>
+  <button class="quick-action" type="button" onclick="showTab('ipa')"><span class="qa-icon">⬡</span><strong>IPA chính thức</strong><small>Quản lý whitelist và bản được duyệt</small></button>
+  <button class="quick-action" type="button" onclick="showTab('theme')"><span class="qa-icon">✳</span><strong>Thiết kế ứng dụng</strong><small>Chỉnh giao diện và xem trước iPhone</small></button>
+</div>
+
   <div class="stat"><span class="muted">Đang hoạt động</span><strong id="statActive">—</strong></div>
   <div class="stat"><span class="muted">Đã khóa</span><strong id="statBlocked">—</strong></div>
   <div class="stat"><span class="muted">Đã hết hạn</span><strong id="statExpired">—</strong></div>
@@ -2715,11 +2799,29 @@ document.getElementById('token').value=token;
 
 function showTab(name){
   const allowed=['system','keys','patch','ipa','theme','loadui','keyui'];
+  const meta={
+    system:['WORKSPACE / OVERVIEW','Tổng quan hệ thống','Theo dõi vận hành và truy cập nhanh các công cụ quản trị.'],
+    keys:['WORKSPACE / ACCESS','License & thiết bị','Tạo khóa, theo dõi trạng thái và quản lý thiết bị đã liên kết.'],
+    patch:['RELEASES / PATCH STORE','Quản lý Patch','Phát hành gói, gán phiên bản và quản lý file thay thế.'],
+    ipa:['RELEASES / OFFICIAL IPA','IPA chính thức','Kiểm soát whitelist và các bản IPA được phép hoạt động.'],
+    theme:['APP EXPERIENCE / DESIGN','Thiết kế ứng dụng','Tùy chỉnh giao diện, bố cục và trải nghiệm trong ứng dụng.'],
+    loadui:['APP EXPERIENCE / LOADING','Màn hình tải','Quản lý hình ảnh, video và lớp phủ màn hình khởi động.'],
+    keyui:['APP EXPERIENCE / ACTIVATION','Màn hình License','Tùy chỉnh trải nghiệm kích hoạt License trên iOS.']
+  };
   if(!allowed.includes(name))name='system';
   for(const tab of allowed){
     document.getElementById('tab-'+tab).classList.toggle('active',tab===name);
     document.getElementById('tabBtn-'+tab).classList.toggle('active',tab===name);
   }
+  const current=meta[name];
+  const crumb=document.getElementById('workspaceCrumb');
+  const title=document.getElementById('workspaceTitle');
+  const description=document.getElementById('workspaceDescription');
+  if(crumb)crumb.textContent=current[0];
+  if(title)title.textContent=current[1];
+  if(description)description.textContent=current[2];
+  const refresh=document.querySelector('.workspace-heading .heading-actions button:first-child');
+  if(refresh)refresh.style.display=name==='system'?'inline-flex':'none';
   try{sessionStorage.setItem('ipa_admin_tab',name);}catch{}
 }
 
