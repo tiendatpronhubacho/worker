@@ -2248,310 +2248,32 @@ label input:not([type=checkbox]),label select,label textarea{display:block;width
 @media(max-width:900px){body{padding:16px 12px 36px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stats .stat:last-child{grid-column:span 2}header{padding:17px}.tab-nav{top:4px}}
 @media(max-width:560px){body{padding:10px 9px 28px}header{border-radius:15px;padding:15px}header h1{font-size:19px}section{padding:14px;margin:10px 0;border-radius:13px}.stats{gap:8px}.stat{padding:12px}.stat strong{font-size:23px}.tab-nav{gap:4px;padding:6px}.tab-nav .tab-btn{padding:10px 11px;font-size:11px}.row>*{max-width:100%}.toolbar{display:flex;flex-direction:column;align-items:stretch}.toolbar input{width:100%;min-width:0}.phone-frame{max-width:100%}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
-
-/* ===== STRUCTURAL REDESIGN · DEVELOPER CONSOLE ===== */
-:root{--bg:#080d17;--panel:#101a2a;--panel-raised:#142238;--line:#25364d;--line-soft:rgba(148,166,190,.14);--text:#edf3fb;--muted:#91a2b9;--accent:#73b5ff;--accent-strong:#3988e8;--success:#38d6a0;--danger:#ff718b;--warning:#f6c66b}
-body{padding:22px 24px 48px;background:radial-gradient(1000px 500px at 55% -20%,rgba(43,91,151,.20),transparent 65%),#080d17;color:var(--text)}
-.admin-shell{max-width:1600px;margin:0 auto}
-.admin-topbar{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:8px 4px 20px;margin:0 0 14px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;box-shadow:none;overflow:visible}
-.admin-topbar:after{display:none}
-.brand-lockup{display:flex;align-items:center;gap:14px;min-width:0}
-.brand-mark{width:48px;height:48px;display:grid;place-items:center;flex:0 0 48px;border:1px solid rgba(115,181,255,.35);border-radius:15px;background:linear-gradient(145deg,#1c3e66,#17233c);color:#c9e5ff;font-size:14px;font-weight:850;letter-spacing:-.06em;box-shadow:inset 0 1px rgba(255,255,255,.08),0 8px 24px #0005}
-.eyebrow{font-size:10px;font-weight:800;letter-spacing:.16em;color:#79baff;text-transform:uppercase}
-.admin-topbar h1{font-size:25px;letter-spacing:-.045em;margin:3px 0;color:#f4f8ff}
-.admin-topbar .muted{font-size:12px;letter-spacing:0;text-transform:none}
-.topbar-meta{display:flex;align-items:flex-end;flex-direction:column;gap:7px}
-.environment-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid #294763;border-radius:999px;padding:7px 11px;background:#10253a;color:#a9d7ff;font-size:10px;font-weight:800;letter-spacing:.09em}
-.environment-chip i{width:7px;height:7px;border-radius:50%;background:#38d6a0;box-shadow:0 0 12px #38d6a0}
-.topbar-caption{font-size:11px;color:#71849d}
-.auth-panel{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 16px;margin:0 0 18px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(100deg,#111d2e,#0e1929);box-shadow:0 8px 24px #0002}
-.auth-heading{display:flex;flex-direction:column;gap:2px;min-width:170px}
-.auth-heading strong{font-size:12px;color:#e9f1fb}
-.auth-heading .small{font-size:10px}
-.auth-controls{display:flex;align-items:center;justify-content:flex-end;gap:7px;flex:1;min-width:0}
-.auth-controls input{width:min(340px,45vw);margin:0}
-.auth-controls button{margin:0}
-.auth-state{min-width:110px;text-align:right}
-.admin-workspace{display:grid;grid-template-columns:238px minmax(0,1fr);align-items:start;gap:18px}
-.tab-nav{grid-column:1;grid-row:1;position:sticky;top:14px;display:flex;flex-direction:column;align-items:stretch;gap:5px;overflow:visible;margin:0;padding:12px;border:1px solid var(--line);border-radius:17px;background:linear-gradient(180deg,#101b2b,#0d1725);box-shadow:0 14px 36px #0003;backdrop-filter:none}
-.nav-section-label{padding:7px 9px 5px;color:#60758f;font-size:9px;font-weight:850;letter-spacing:.16em}
-.nav-section-secondary{margin-top:13px;padding-top:13px;border-top:1px solid var(--line-soft)}
-.tab-nav .tab-btn{width:100%;min-height:54px;display:flex;align-items:center;gap:11px;margin:0;padding:9px 10px;border:1px solid transparent;border-radius:11px;background:transparent;color:#9dafc5;text-align:left;box-shadow:none;white-space:normal}
-.tab-nav .tab-btn:hover{background:#172840;border-color:#2b405b;color:#eaf4ff;filter:none}
-.tab-nav .tab-btn.active{background:linear-gradient(100deg,rgba(57,136,232,.22),rgba(87,104,208,.12));border-color:rgba(115,181,255,.30);color:#f3f8ff;box-shadow:inset 3px 0 #73b5ff}
-.nav-icon{width:28px;height:28px;flex:0 0 28px;display:grid;place-items:center;border-radius:9px;background:#1a2a40;color:#8ebfff;font-size:17px}
-.tab-btn.active .nav-icon{background:#244a73;color:#d7ecff}
-.nav-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
-.nav-copy strong{font-size:11px;font-weight:750;line-height:1.2}
-.nav-copy small{font-size:9px;line-height:1.2;color:#778ba5;font-weight:500}
-.tab-btn.active .nav-copy small{color:#a9c6e5}
-.sidebar-foot{display:flex;align-items:center;gap:9px;margin-top:18px;padding:13px 8px 4px;border-top:1px solid var(--line-soft);font-size:10px;line-height:1.5;color:#9db0c8}
-.sidebar-foot small{color:#687f9b;font-size:9px}
-.sidebar-foot-dot{width:7px;height:7px;border-radius:50%;background:#38d6a0;box-shadow:0 0 12px #38d6a0}
-.tab-panel{grid-column:2;grid-row:1;min-width:0;animation:adminPanelIn .2s ease both}
-.tab-panel>section:first-child{margin-top:0}
-.overview-intro{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:20px 22px!important;background:linear-gradient(120deg,#142942,#17233c)!important;border-color:#2b4766!important}
-.overview-intro h2{font-size:22px;letter-spacing:-.04em;margin:5px 0 2px}
-.overview-intro p{margin:0;color:#9eb2cb}
-.overview-mark{padding:9px 11px;border:1px solid #385776;border-radius:10px;color:#91c5fa;font-size:10px;font-weight:850;letter-spacing:.12em;white-space:nowrap}
-.stats{grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0 0 14px}
-.stat{border-radius:14px;padding:15px 16px;background:linear-gradient(145deg,#142238,#101a2a);border-color:#293d56}
-.stat strong{font-size:26px}
-#tab-system>section:not(.overview-intro){margin-top:12px}
-#tab-system>section:nth-of-type(2){border-left:3px solid #e56a7d}
-#tab-system>section:nth-of-type(2) .row{gap:8px}
-#tab-system>section:nth-of-type(2) button{min-height:42px}
-.tab-panel>section{border-radius:15px}
-.tab-panel h2{font-size:16px}
-.tab-panel h3{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#9fb5d0}
-.toolbar{display:flex;align-items:center;gap:8px}
-.toolbar input{flex:1;min-width:180px}
-.item{padding:17px 4px}
-.item-head{align-items:center}
-.item-title{font-size:13px}
-.pill{border:1px solid #34445a;background:#1a2a40;color:#b7c8dc}
-.pill.active{background:#12372f;border-color:#1f604c;color:#71e0b7}
-.pill.blocked{background:#3a1b2a;border-color:#71344b;color:#ff9aaf}
-.pill.expired{background:#3b2c18;border-color:#72542a;color:#ffd17a}
-#created{background:#0b1727;border:1px solid #2a405b;color:#dcecff}
-button:focus-visible,.tab-btn:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #73b5ff;outline-offset:2px}
-@media(max-width:1050px){.admin-workspace{grid-template-columns:205px minmax(0,1fr);gap:12px}.stats{grid-template-columns:repeat(3,minmax(0,1fr))}.topbar-caption{display:none}}
-@media(max-width:760px){
- body{padding:12px 10px 30px}
- .admin-topbar{align-items:flex-start;padding:4px 2px 14px}
- .brand-mark{width:40px;height:40px;flex-basis:40px;border-radius:12px}
- .admin-topbar h1{font-size:20px}
- .admin-topbar .muted{max-width:290px;font-size:10px}
- .environment-chip{font-size:8px;padding:6px 8px}
- .auth-panel{display:block;padding:12px;margin-bottom:12px}
- .auth-heading{margin-bottom:9px}
- .auth-controls{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px}
- .auth-controls input{width:100%;min-width:0;grid-column:1/-1}
- .auth-controls button{font-size:11px;padding:10px}
- .auth-state{grid-column:1/-1;text-align:left;min-height:14px}
- .admin-workspace{display:block}
- .tab-nav{position:sticky;top:0;z-index:30;display:flex;flex-direction:row;align-items:stretch;gap:6px;overflow-x:auto;overscroll-behavior-x:contain;margin:0 -2px 12px;padding:7px;border-radius:12px;background:rgba(11,20,33,.96);backdrop-filter:blur(16px);scrollbar-width:none}
- .tab-nav::-webkit-scrollbar{display:none}
- .nav-section-label,.sidebar-foot{display:none}
- .tab-nav .tab-btn{width:auto;min-width:118px;min-height:48px;flex:0 0 auto;padding:7px 9px;gap:7px}
- .nav-icon{width:25px;height:25px;flex-basis:25px;font-size:15px}
- .nav-copy strong{font-size:10px}
- .nav-copy small{font-size:8px}
- .tab-panel{display:none;grid-column:auto;grid-row:auto}
- .tab-panel.active{display:block}
- .overview-intro{padding:16px!important}
- .overview-intro h2{font-size:19px}
- .overview-mark{font-size:8px;padding:7px}
- .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
- .stat{padding:12px}
- .stat strong{font-size:23px}
- .tab-panel section{padding:14px}
- .toolbar{align-items:stretch}
- .toolbar input{min-width:0}
-}
-@media(prefers-reduced-motion:reduce){.tab-panel{animation:none!important}button{transition:none!important}}
-
-
-/* ===== INFORMATION ARCHITECTURE · ADMIN WORKSPACES ===== */
-.admin-workspace{gap:22px}
-.tab-panel{min-width:0}
-.tab-panel>section,.license-workspace>section,.patch-workspace>section{margin:0}
-.license-workspace{display:grid;grid-template-columns:minmax(260px,.78fr) minmax(0,1.55fr);grid-template-areas:"create licenses" "devices devices";gap:14px;align-items:start}
-.license-create-card{grid-area:create;position:sticky;top:86px}
-.license-list-card{grid-area:licenses;min-width:0}
-.device-list-card{grid-area:devices;min-width:0}
-.license-create-card h3{font-size:14px;margin:2px 0 15px}
-.license-create-card .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.license-create-card .row input:first-child{grid-column:1/-1;width:100%!important}
-.license-create-card .row input{width:100%!important;margin:0}
-.license-create-card .row button{grid-column:1/-1;margin:0}
-.license-create-card #created{margin-top:12px}
-.license-list-card>.row.spread{flex-wrap:wrap;gap:8px}
-.license-list-card>.row.spread h2{margin-right:auto}
-.license-list-card .toolbar{display:grid;grid-template-columns:minmax(0,1fr) 190px}
-.license-list-card .toolbar input,.license-list-card .toolbar select{width:100%;min-width:0;margin:0}
-.device-list-card .toolbar{display:flex}
-.device-list-card .toolbar input{max-width:420px;flex:1}
-.patch-workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
-.patch-manager-card{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);grid-template-areas:"upload assign" "list list";gap:14px;align-items:start}
-.patch-upload-panel{grid-area:upload;min-width:0;padding:17px;border:1px solid var(--line-soft);border-radius:13px;background:rgba(7,14,25,.35)}
-.patch-assign-panel{grid-area:assign;min-width:0;padding:17px;border:1px solid var(--line-soft);border-radius:13px;background:rgba(7,14,25,.35)}
-.patch-list-panel{grid-area:list;min-width:0;padding:17px;border:1px solid var(--line-soft);border-radius:13px;background:rgba(7,14,25,.35)}
-.patch-upload-panel h3,.patch-assign-panel h3,.patch-list-panel h3{margin-top:0}
-.patch-upload-panel>.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}
-.patch-upload-panel>.row input,.patch-upload-panel>.row select{width:100%;min-width:0;margin:0}
-.patch-upload-panel>.row input:first-child{min-width:0}
-.patch-upload-panel>.row:last-of-type{grid-template-columns:minmax(0,1fr) auto}
-.patch-assign-panel>.row{display:flex;align-items:center;flex-wrap:wrap}
-.patch-assign-panel>.row select{flex:1;min-width:150px}
-.patch-assign-panel .small{line-height:1.55}
-.patch-list-panel #patchList{min-width:0}
-.replacement-files-card{min-width:0}
-.replacement-files-card>.row{display:flex;flex-wrap:wrap}
-.replacement-files-card>.row input,.replacement-files-card>.row select{flex:1;min-width:180px}
-.overview-intro{margin-bottom:12px!important}
-#tab-system .stats{margin-bottom:14px}
-#tab-system>section:last-child{padding:20px}
-#tab-system>section:last-child .row{display:flex;flex-wrap:wrap;gap:8px}
-#tab-system>section:last-child .row button{margin:0}
-@media(max-width:1120px){
- .license-workspace{grid-template-columns:minmax(230px,.7fr) minmax(0,1.3fr)}
- .patch-manager-card{grid-template-columns:1fr;grid-template-areas:"upload" "assign" "list"}
- .license-create-card{position:static}
-}
-@media(max-width:760px){
- .admin-workspace{gap:10px}
- .license-workspace{display:flex;flex-direction:column;gap:10px}
- .license-workspace>section{width:100%}
- .license-create-card .row{grid-template-columns:1fr 1fr}
- .license-list-card .toolbar{grid-template-columns:1fr}
- .license-list-card>.row.spread{align-items:flex-start}
- .license-list-card>.row.spread button{flex:1}
- .device-list-card .toolbar input{max-width:none}
- .patch-manager-card{display:flex;flex-direction:column;gap:10px}
- .patch-manager-card>div{width:100%}
- .patch-upload-panel,.patch-assign-panel,.patch-list-panel{padding:13px}
- .patch-upload-panel>.row{grid-template-columns:1fr}
- .patch-upload-panel>.row:last-of-type{grid-template-columns:1fr}
- .patch-assign-panel>.row{display:grid;grid-template-columns:1fr 1fr}
- .patch-assign-panel>.row select{grid-column:1/-1;width:100%}
- .patch-assign-panel>.row button{margin:0}
- .replacement-files-card>.row{display:grid;grid-template-columns:1fr}
- .replacement-files-card>.row input,.replacement-files-card>.row select{width:100%;min-width:0}
-}
-
-
-/* ===== CONTROL CENTER V2 · INFORMATION HIERARCHY ===== */
-.admin-workspace{grid-template-columns:252px minmax(0,1fr);grid-template-rows:auto 1fr;gap:16px 22px}
-.tab-nav{grid-row:1 / span 2;min-height:calc(100vh - 190px);padding:14px 11px}
-.workspace-heading{grid-column:2;grid-row:1;display:flex;align-items:flex-end;justify-content:space-between;gap:18px;min-width:0;padding:4px 2px 14px;border-bottom:1px solid var(--line-soft)}
-.workspace-heading .crumb{font-size:10px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:#7890ad}
-.workspace-heading h2{font-size:clamp(20px,2.3vw,27px);line-height:1.15;letter-spacing:-.045em;margin:5px 0 3px;color:#f3f7ff}
-.workspace-heading p{font-size:12px;margin:0;color:#879bb5}
-.workspace-heading .heading-actions{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}
-.workspace-heading .heading-actions button{margin:0;white-space:nowrap}
-.tab-panel{grid-row:2}
-#tab-system .overview-intro{min-height:118px}
-#tab-system .stats{grid-template-columns:repeat(5,minmax(0,1fr))}
-.quick-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
-.quick-action{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-height:112px;padding:15px 16px;border:1px solid #2a405b;border-radius:14px;background:linear-gradient(145deg,#14243a,#101a2a);color:#eaf3ff;text-align:left;box-shadow:none}
-.quick-action:hover{background:linear-gradient(145deg,#1a304b,#142238);border-color:#4c78a7;transform:translateY(-2px)}
-.quick-action .qa-icon{font-size:18px;color:#8fc5ff;line-height:1}
-.quick-action strong{font-size:12px;letter-spacing:.01em}
-.quick-action small{font-size:10px;line-height:1.4;color:#8da2bc;font-weight:500}
-#tab-system>section:not(.overview-intro){padding:20px}
-#tab-system>section:nth-of-type(2){background:linear-gradient(145deg,#1a1d2b,#171927);border-color:#59404c}
-.license-workspace{grid-template-columns:minmax(245px,.7fr) minmax(0,1.8fr);gap:16px}
-.license-create-card{position:static}
-.license-list-card,.device-list-card,.patch-manager-card,.replacement-files-card{border-radius:16px}
-.patch-workspace{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(280px,.8fr);gap:16px;align-items:start}
-.patch-manager-card{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
-.patch-manager-card>.row.spread,.patch-list-panel{grid-column:1/-1}
-.patch-upload-panel,.patch-assign-panel,.patch-list-panel{min-width:0;padding:15px;border:1px solid var(--line-soft);border-radius:13px;background:rgba(7,14,25,.34)}
-.patch-upload-panel h3,.patch-assign-panel h3,.patch-list-panel h3{margin-top:0}
-.replacement-files-card{position:sticky;top:14px}
-#tab-theme .theme-grid{grid-template-columns:minmax(260px,.75fr) minmax(0,1.25fr)}
-#tab-theme .theme-preview-wrap{position:relative}
-#tab-ipa>section,#tab-loadui>section,#tab-keyui>section{max-width:1100px}
-.tab-nav .tab-btn{min-height:58px}
-.tab-nav .nav-copy small{line-height:1.35}
-button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #8fc5ff;outline-offset:2px}
-@media(max-width:1100px){
- .admin-workspace{grid-template-columns:218px minmax(0,1fr);gap:14px}
- .quick-actions{grid-template-columns:repeat(2,minmax(0,1fr))}
- .patch-workspace{grid-template-columns:1fr}
- .replacement-files-card{position:static}
- .patch-manager-card{grid-template-columns:1fr 1fr}
-}
-@media(max-width:760px){
- .admin-workspace{display:flex;flex-direction:column;gap:12px}
- .tab-nav{position:static;min-height:0;width:100%;display:flex;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;grid-row:auto;padding:8px;gap:6px}
- .nav-section-label,.sidebar-foot{display:none}
- .tab-nav .tab-btn{width:auto;min-width:max-content;min-height:44px;padding:8px 11px}
- .tab-nav .tab-btn .nav-copy small{display:none}
- .workspace-heading{width:100%;align-items:flex-start;flex-direction:column;padding:5px 2px 12px}
- .workspace-heading .heading-actions{justify-content:flex-start}
- .tab-panel{width:100%;grid-row:auto}
- .license-workspace{display:flex;flex-direction:column}
- .license-workspace>section{width:100%}
- .license-create-card .row{grid-template-columns:1fr 1fr}
- .patch-manager-card{display:flex;flex-direction:column}
- .patch-manager-card>section,.patch-manager-card>div{width:100%}
- #tab-system .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
- #tab-system .stats .stat:last-child{grid-column:auto}
- #tab-theme .theme-grid{display:flex;flex-direction:column}
- #tab-theme .theme-grid>section{width:100%}
-}
-@media(max-width:480px){
- .quick-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
- .quick-action{min-height:100px;padding:12px}
- .workspace-heading h2{font-size:21px}
- .auth-panel{align-items:stretch;flex-direction:column}
- .auth-controls{justify-content:flex-start;flex-wrap:wrap}
- .auth-controls input{width:100%;flex-basis:100%}
- .auth-state{text-align:left}
-}
-@media(prefers-reduced-motion:reduce){.quick-action{transition:none!important}.quick-action:hover{transform:none}}
 </style>
 </head>
 <body>
-<main class="admin-shell">
-<header class="admin-topbar">
-  <div class="brand-lockup">
-    <div class="brand-mark" aria-hidden="true">TD</div>
-    <div><div class="eyebrow">TIENDAT · DEVELOPER CONSOLE</div><h1>IPA Control Center</h1><div class="muted">Quản trị License, thiết bị, bản phát hành và cấu hình ứng dụng</div></div>
-  </div>
-  <div class="topbar-meta"><span class="environment-chip"><i></i> PRODUCTION WORKER</span><span class="topbar-caption">Secure admin workspace</span></div>
-</header>
+<main>
+<header><div><h1>IPA License + Patch Control Center</h1><div class="muted">License · Thiết bị · Patch Store (GitHub Releases)</div></div></header>
 
-<section class="auth-panel">
-  <div class="auth-heading"><strong>Phiên quản trị</strong><span class="small">ADMIN_TOKEN được giữ trong sessionStorage của tab hiện tại</span></div>
-  <div class="auth-controls">
-    <input id="token" type="password" autocomplete="current-password" placeholder="Nhập ADMIN_TOKEN" aria-label="ADMIN_TOKEN">
+<section>
+  <div class="row">
+    <input id="token" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" style="flex:1;min-width:220px">
     <button onclick="window.login()">Đăng nhập</button>
     <button class="secondary" onclick="logout()">Đăng xuất</button>
-    <span id="auth" class="small auth-state">Chưa xác thực</span>
+    <span id="auth" class="small"></span>
   </div>
 </section>
 
-<div class="admin-workspace">
 <nav class="tab-nav" aria-label="Admin sections">
-  <div class="nav-section-label">WORKSPACE</div>
-  <button class="tab-btn active" id="tabBtn-system" onclick="showTab('system')"><span class="nav-icon">⌂</span><span class="nav-copy"><strong>Tổng quan</strong><small>Trạng thái hệ thống</small></span></button>
-  <button class="tab-btn" id="tabBtn-keys" onclick="showTab('keys')"><span class="nav-icon">◈</span><span class="nav-copy"><strong>License & thiết bị</strong><small>Key, khách hàng, liên kết</small></span></button>
-  <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')"><span class="nav-icon">▧</span><span class="nav-copy"><strong>Patch Store</strong><small>Upload và phân phối</small></span></button>
-  <button class="tab-btn" id="tabBtn-ipa" onclick="showTab('ipa')"><span class="nav-icon">⬡</span><span class="nav-copy"><strong>IPA chính thức</strong><small>Whitelist và chế độ</small></span></button>
-  <div class="nav-section-label nav-section-secondary">APP EXPERIENCE</div>
-  <button class="tab-btn" id="tabBtn-theme" onclick="showTab('theme')"><span class="nav-icon">✳</span><span class="nav-copy"><strong>Thiết kế ứng dụng</strong><small>Theme và bố cục</small></span></button>
-  <button class="tab-btn" id="tabBtn-loadui" onclick="showTab('loadui')"><span class="nav-icon">▤</span><span class="nav-copy"><strong>Màn hình tải</strong><small>Loading experience</small></span></button>
-  <button class="tab-btn" id="tabBtn-keyui" onclick="showTab('keyui')"><span class="nav-icon">⌑</span><span class="nav-copy"><strong>Màn hình License</strong><small>Activation experience</small></span></button>
-  <div class="sidebar-foot"><span class="sidebar-foot-dot"></span><span>Admin API online<br><small>Production controls</small></span></div>
+  <button class="tab-btn active" id="tabBtn-system" onclick="showTab('system')">⚙️ Hệ thống</button>
+  <button class="tab-btn" id="tabBtn-keys" onclick="showTab('keys')">🔑 License Key</button>
+  <button class="tab-btn" id="tabBtn-patch" onclick="showTab('patch')">📦 Upload Patch</button>
+  <button class="tab-btn" id="tabBtn-ipa" onclick="showTab('ipa')">🛡️ IPA chính thức</button>
+<button class="tab-btn" id="tabBtn-theme" onclick="showTab('theme')">🎨 Quản lý giao diện</button>
+  <button class="tab-btn" id="tabBtn-loadui" onclick="showTab('loadui')">🖼️ Giao diện Load</button>
+  <button class="tab-btn" id="tabBtn-keyui" onclick="showTab('keyui')">🔑 Giao diện Key</button>
 </nav>
-<div class="workspace-heading" aria-live="polite">
-  <div><div class="crumb" id="workspaceCrumb">WORKSPACE / OVERVIEW</div><h2 id="workspaceTitle">Tổng quan hệ thống</h2><p id="workspaceDescription">Theo dõi vận hành và truy cập nhanh các công cụ quản trị.</p></div>
-  <div class="heading-actions"><button class="secondary" type="button" onclick="loadAll()">↻ Làm mới dữ liệu</button><button type="button" onclick="showTab('keys')">＋ Tạo License</button></div>
-</div>
-
 
 <div id="tab-system" class="tab-panel active">
-<section class="overview-intro">
-  <div><div class="eyebrow">SYSTEM OVERVIEW</div><h2>Trung tâm điều hành</h2><p class="small">Theo dõi trạng thái dịch vụ và truy cập nhanh các chỉ số vận hành quan trọng.</p></div>
-  <span class="overview-mark">TD / OPS</span>
-</section>
-<div class="stats">
-  <div class="stat"><span class="muted">Tổng License</span><strong id="statTotal">—</strong></div>
-<div class="quick-actions" aria-label="Thao tác nhanh">
-  <button class="quick-action" type="button" onclick="showTab('keys')"><span class="qa-icon">＋</span><strong>Tạo License</strong><small>Tạo key mới và giới hạn thiết bị</small></button>
-  <button class="quick-action" type="button" onclick="showTab('patch')"><span class="qa-icon">⇧</span><strong>Phát hành Patch</strong><small>Upload, gán và quản lý phiên bản</small></button>
-  <button class="quick-action" type="button" onclick="showTab('ipa')"><span class="qa-icon">⬡</span><strong>IPA chính thức</strong><small>Quản lý whitelist và bản được duyệt</small></button>
-  <button class="quick-action" type="button" onclick="showTab('theme')"><span class="qa-icon">✳</span><strong>Thiết kế ứng dụng</strong><small>Chỉnh giao diện và xem trước iPhone</small></button>
-</div>
-
-  <div class="stat"><span class="muted">Đang hoạt động</span><strong id="statActive">—</strong></div>
-  <div class="stat"><span class="muted">Đã khóa</span><strong id="statBlocked">—</strong></div>
-  <div class="stat"><span class="muted">Đã hết hạn</span><strong id="statExpired">—</strong></div>
-  <div class="stat"><span class="muted">Thiết bị liên kết</span><strong id="statDevices">—</strong></div>
-</div>
 <section>
   <div class="row spread"><h2>Trạng thái máy chủ</h2><span id="serverState" class="pill">Đang tải...</span></div>
   <p id="serverMessage" class="small">Đang kiểm tra trạng thái máy chủ.</p>
@@ -2566,8 +2288,15 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 </div>
 
 <div id="tab-keys" class="tab-panel">
-<div class="license-workspace">
-<section class="license-create-card">
+<div class="stats">
+  <div class="stat"><span class="muted">Tổng License</span><strong id="statTotal">—</strong></div>
+  <div class="stat"><span class="muted">Đang hoạt động</span><strong id="statActive">—</strong></div>
+  <div class="stat"><span class="muted">Đã khóa</span><strong id="statBlocked">—</strong></div>
+  <div class="stat"><span class="muted">Đã hết hạn</span><strong id="statExpired">—</strong></div>
+  <div class="stat"><span class="muted">Thiết bị liên kết</span><strong id="statDevices">—</strong></div>
+</div>
+
+<section>
   <h3>Tạo License mới</h3>
   <div class="row">
     <input id="label" placeholder="Tên khách hàng / ghi chú" style="flex:2;min-width:180px">
@@ -2579,7 +2308,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   <div id="created" class="hidden"></div>
 </section>
 
-<section class="license-list-card">
+<section>
   <div class="row spread">
     <h2>Danh sách License</h2>
     <button class="secondary" onclick="loadAll()">Làm mới</button>
@@ -2597,20 +2326,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   <div id="licenses" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
 
-<section class="device-list-card">
+<section>
   <div class="row spread"><h2>Thiết bị đã liên kết</h2><span class="small">Khóa, mở khóa hoặc gỡ liên kết từng thiết bị</span></div>
   <div class="toolbar"><input id="deviceSearch" placeholder="Tìm Device ID, tên License..." oninput="renderDevices()"></div>
   <div id="devices" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
 </div>
-</div>
 
 <div id="tab-patch" class="tab-panel">
-<div class="patch-workspace">
-<section class="patch-manager-card">
+<section>
   <div class="row spread"><h2>Patch Manager (GitHub Releases)</h2>
     <button class="secondary" onclick="loadPatches()">Làm mới</button></div>
-  <div class="patch-upload-panel">
   <h3>Tải Patch mới lên</h3>
   <div class="row">
     <input id="pName" placeholder="Tên Patch" style="flex:2;min-width:180px">
@@ -2644,22 +2370,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     <button onclick="uploadPatch()">Upload lên GitHub</button>
   </div>
   <div class="small">Tương thích: iOS tối thiểu/tối đa và nhóm phần cứng. Nhập all, iphone, ipad, a10 hoặc mã máy chính xác như iPhone13,4; nhiều giá trị phân cách bằng dấu |. Giới hạn file: 95 MB.</div>
-  </div>
-  <div class="patch-assign-panel">
   <h3>Chọn Patch đã upload để gán sang IPA khác</h3>
   <div class="row"><select id="pReuseIPA" style="flex:2;min-width:220px"><option value="">Chọn IPA đích</option></select><button onclick="setAllReusePatches(true)" class="secondary">Chọn tất cả</button><button onclick="setAllReusePatches(false)" class="secondary">Bỏ chọn</button><button onclick="assignExistingPatch()">Gán Patch đã chọn</button></div>
   <div class="small">Đánh dấu từng Patch muốn dùng trên IPA đích. Có thể chọn nhiều Patch; file GitHub được dùng lại, không upload lại.</div>
   <div id="pReusePatchList" class="item-list"><div class="small">Đang tải danh sách Patch...</div></div>
   <div id="pUploadStatus" class="small"></div>
-  </div>
-  <div class="patch-list-panel">
   <h3>Danh sách Patch</h3>
   <div id="patchList" class="muted">Đăng nhập để tải dữ liệu.</div>
-  </div>
 </section>
 
 
-<section class="replacement-files-card">
+<section>
   <div class="row spread"><h2>Thay thế File trong App (độc lập Patch)</h2><button class="secondary" onclick="loadReplacementFiles()">Làm mới</button></div>
   <p class="small">Upload file thay thế riêng, không dùng định dạng .3105/.3106. App sẽ ghép Bundle ID với đường dẫn tương đối bên trong thư mục .app; không nhập UUID thư mục cài đặt vì UUID có thể đổi sau khi cài lại game.</p>
   <div class="row">
@@ -2677,7 +2398,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   <h3>Danh sách File thay thế</h3>
   <div id="replacementFileList" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
-</div>
+
 </div>
 
 <div id="tab-theme" class="tab-panel"><section><h2>Trình thiết kế giao diện App</h2><p class="small">Chỉnh màu sắc, hình nền, khung thẻ, nút, viền, khoảng cách và hiệu ứng cho cả 3 tab Trang chủ, Tính năng, Cài đặt. Xem trước và bấm thử luồng trong từng tab trước khi xuất bản.</p><div class="row"><button onclick="setThemeEditorMode('design')">Kéo thả</button><button class="secondary" onclick="setThemeEditorMode('style')">Tùy chỉnh</button></div></section><div class="theme-grid"><section id="themeDesignPanel"><h3>Thành phần – kéo để sắp xếp</h3><div id="themeComponents"></div></section><section id="themeStylePanel"><h3>Vị trí & kích thước theo màn hình</h3><p class="small">X/Y tính bằng điểm iPhone; tỷ lệ theo phần trăm; chiều rộng tối đa (0 = tự động). Điều chỉnh độc lập cho từng trang.</p><div id="screenLayoutControls" class="theme-grid"></div><button type="button" class="secondary" onclick="resetScreenLayouts()">Khôi phục vị trí mặc định</button><h3>Vị trí từng thành phần</h3><p class="small">Mỗi thành phần có X/Y, tỷ lệ và chiều rộng riêng. Để mặc định 0/0/100/0 nếu không muốn thay đổi.</p><div id="componentLayoutControls" class="theme-grid"></div><button type="button" class="secondary" onclick="resetComponentLayouts()">Khôi phục vị trí thành phần</button><h3>Thông số</h3><label>Tiêu đề<input id="themeTitle" oninput="previewTheme()"></label><label>Mô tả<input id="themeSubtitle" oninput="previewTheme()"></label><h3>Hình nền từng trang</h3><p class="small">Mỗi trang có URL riêng hoặc tải file trực tiếp. Hỗ trợ JPG, PNG, WebP và MP4 (H.264), tối đa 90 MB mỗi file.</p><div class="theme-background-editor"><h3>Trang chủ</h3><label>Loại nền<select id="homeBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="homeBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="homeBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('home')">Tải file lên</button><span id="homeUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang chức năng</h3><label>Loại nền<select id="featuresBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="featuresBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="featuresBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('features')">Tải file lên</button><span id="featuresUploadStatus" class="small"></span></div><div class="theme-background-editor"><h3>Trang cài đặt</h3><label>Loại nền<select id="settingsBackgroundType" onchange="previewTheme()"><option value="image">Ảnh tĩnh</option><option value="video">Video nền</option></select></label><label>URL ảnh/video HTTPS<input id="settingsBackgroundURL" type="url" placeholder="Dán URL HTTPS hoặc tải file bên dưới" oninput="previewTheme()"></label><label>Chọn file ảnh/video<input id="settingsBackgroundFile" type="file" accept="image/jpeg,image/png,image/webp,video/mp4"></label><button type="button" class="secondary" onclick="uploadThemeBackground('settings')">Tải file lên</button><span id="settingsUploadStatus" class="small"></span></div><p class="small">Video tự chạy, tắt tiếng và lặp lại. iPhone có thể không tự phát khi chế độ tiết kiệm pin đang bật.</p><h3>Thông báo từ xa trong ứng dụng</h3><label><input id="themeAnnouncementEnabled" type="checkbox"> Hiện thông báo</label><label>Nội dung thông báo<input id="themeAnnouncement" maxlength="240" placeholder="Thông báo sẽ cập nhật tới app mà không cần build IPA"></label><p class="small">Chỉ thay đổi nội dung/hiển thị thông báo; xuất bản để áp dụng ngay khi app đồng bộ.</p><h3>Điều khiển thành phần trong App</h3><div class="theme-background-editor"><label><input id="themeShowDeviceStatus" type="checkbox" checked> Hiện trạng thái thiết bị</label><label><input id="themeShowLaunchGame" type="checkbox" checked> Hiện khu vực mở game</label><label><input id="themeShowCleaner" type="checkbox" checked> Hiện nút dọn dẹp</label><label><input id="themeShowSystemFooter" type="checkbox" checked> Hiện trạng thái hệ thống và thông tin nhà phát triển</label><label><input id="themeShowGameCard" type="checkbox" checked> Hiện thẻ Free Fire VN trong Tính năng</label><label><input id="themeShowAimCategory" type="checkbox" checked> Hiện danh mục AIM</label><label><input id="themeShowModCategory" type="checkbox" checked> Hiện danh mục MOD</label><label><input id="themeShowLocationCategory" type="checkbox" checked> Hiện danh mục ĐỊNH VỊ</label><label>Tên game hiển thị<input id="themeGameTitle" maxlength="40" value="Free Fire VN"></label><label>Bundle ID hiển thị<input id="themeGameBundleLabel" maxlength="100" value="com.garena.ffvn"></label><label>URL Scheme mở game<input id="themeGameURLScheme" maxlength="64" value="freefirevn" placeholder="freefirevn"><span class="small">Ví dụ freefirevn — đây là scheme mở game, không phải Bundle ID.</span></label></div><h3>Nhạc nền ứng dụng</h3><label><input id="themeMusicEnabled" type="checkbox" checked> Bật nhạc nền</label><label>Âm lượng nhạc <span id="themeMusicVolumeValue">50%</span><input id="themeMusicVolume" type="range" min="0" max="100" step="1" value="50" oninput="document.getElementById('themeMusicVolumeValue').textContent=this.value+'%'"></label><label>URL nhạc MP3 HTTPS<input id="themeMusicURL" type="url" placeholder="Dán link MP3 HTTPS"></label><label>Tải file nhạc MP3<input id="musicBackgroundFile" type="file" accept="audio/mpeg,.mp3"></label><button type="button" class="secondary" onclick="uploadThemeBackground('music')">Tải nhạc lên</button><span id="musicUploadStatus" class="small"></span><p class="small">Nhạc nền phát lặp lại. Hỗ trợ MP3, tối đa 90 MB. Xuất bản để áp dụng cho app.</p><label>Màu chủ đạo<input id="themeAccent" type="color" oninput="previewTheme()"></label>
@@ -2767,7 +2488,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   <div id="officialIPAList" class="muted">Đăng nhập để tải dữ liệu.</div>
 </section>
 </div>
-</div>
 </main>
 
 <div id="admin-js-diagnostic" class="small" style="margin:8px 0;padding:8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px">Admin build 2026-11-27 · Đang kiểm tra JavaScript...</div>
@@ -2799,29 +2519,11 @@ document.getElementById('token').value=token;
 
 function showTab(name){
   const allowed=['system','keys','patch','ipa','theme','loadui','keyui'];
-  const meta={
-    system:['WORKSPACE / OVERVIEW','Tổng quan hệ thống','Theo dõi vận hành và truy cập nhanh các công cụ quản trị.'],
-    keys:['WORKSPACE / ACCESS','License & thiết bị','Tạo khóa, theo dõi trạng thái và quản lý thiết bị đã liên kết.'],
-    patch:['RELEASES / PATCH STORE','Quản lý Patch','Phát hành gói, gán phiên bản và quản lý file thay thế.'],
-    ipa:['RELEASES / OFFICIAL IPA','IPA chính thức','Kiểm soát whitelist và các bản IPA được phép hoạt động.'],
-    theme:['APP EXPERIENCE / DESIGN','Thiết kế ứng dụng','Tùy chỉnh giao diện, bố cục và trải nghiệm trong ứng dụng.'],
-    loadui:['APP EXPERIENCE / LOADING','Màn hình tải','Quản lý hình ảnh, video và lớp phủ màn hình khởi động.'],
-    keyui:['APP EXPERIENCE / ACTIVATION','Màn hình License','Tùy chỉnh trải nghiệm kích hoạt License trên iOS.']
-  };
   if(!allowed.includes(name))name='system';
   for(const tab of allowed){
     document.getElementById('tab-'+tab).classList.toggle('active',tab===name);
     document.getElementById('tabBtn-'+tab).classList.toggle('active',tab===name);
   }
-  const current=meta[name];
-  const crumb=document.getElementById('workspaceCrumb');
-  const title=document.getElementById('workspaceTitle');
-  const description=document.getElementById('workspaceDescription');
-  if(crumb)crumb.textContent=current[0];
-  if(title)title.textContent=current[1];
-  if(description)description.textContent=current[2];
-  const refresh=document.querySelector('.workspace-heading .heading-actions button:first-child');
-  if(refresh)refresh.style.display=name==='system'?'inline-flex':'none';
   try{sessionStorage.setItem('ipa_admin_tab',name);}catch{}
 }
 
